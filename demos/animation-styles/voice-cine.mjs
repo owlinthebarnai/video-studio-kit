@@ -50,13 +50,22 @@ if (!key) { console.error('no ElevenLabs key: set ELEVENLABS_API_KEY or add it t
 const account = (MOCK || FROM) ? ['a', 'b', 'c', 'd'].map((x) => ({ voice_id: `mock-${x}`, name: x })) : (await (await call(key, `${API}/voices`)).json()).voices || []
 if (flag('--list-voices')) { account.forEach((v) => console.log(`${v.voice_id}  ${v.name}  [${v.category || ''}]  ${Object.values(v.labels || {}).join(', ')}`)); process.exit(0) }
 
-// a distinct voice per character: the id in the registry, else an unused voice from the account (printed, so you can pin it)
+// a distinct voice per character. Order: 1) cast[id].voice in the scene, 2) the id's entry in ps2Characters.json (its voice.id, else an unused account voice matched by hint),
+// 3) a NEW name invented by the script (needs cast[id].base): a deterministic, not-yet-used voice of the same gender, taken from the voices pinned in ps2Characters.json
+// (narrator excluded) and then from the account. Never an error for a new name; a voice is only reused when there are more speakers than voices (a warning says so).
 const used = new Set(), voiceOf = {}
-for (const id of new Set(script.dialogue.map((d) => d.char))) {
-  const def = registry.characters[id]; if (!def) throw new Error(`character "${id}" is not in ps2Characters.json`)
-  let vid = def.voice?.id
+const ids = [...new Set(script.dialogue.map((d) => d.char))]
+const hash = (str) => { let h = 2166136261; for (const c of String(str)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) } return h >>> 0 }
+const genderOf = (base) => (/female|woman|mujer/i.test(String(base || '')) ? 'female' : 'male')
+const baseOf = (id) => script.cast?.[id]?.base || registry.characters[id]?.base || ''
+const acctGender = (v) => String(v.labels?.gender || '').toLowerCase() || null
+const explicit = (id) => { const v = script.cast?.[id]?.voice; return typeof v === 'string' && v ? { id: v } : v && typeof v === 'object' && v.id ? v : null }
+// pass 1: characters whose voice is known (scene voice, registry id): they claim their voices first, so new names never take them
+for (const id of ids) {
+  const ex = explicit(id), def = registry.characters[id]; if (!ex && !def) continue
+  const src = ex || def.voice || {}; let vid = src.id
   if (FROM) vid = vid || `external:${id}`
-  if (!vid) {
+  if (!vid && def) {   // registered name without a pinned id: best unused account voice for its hint
     const hint = (def.voice?.hint || '').toLowerCase()
     const score = (v) => Object.values(v.labels || {}).filter((l) => hint.includes(String(l).toLowerCase())).length + (hint.includes(String(v.name).toLowerCase()) ? 3 : 0)
     const pick = [...account].filter((v) => !used.has(v.voice_id)).sort((a, b) => score(b) - score(a))[0]
@@ -64,7 +73,27 @@ for (const id of new Set(script.dialogue.map((d) => d.char))) {
     vid = pick.voice_id; console.warn(`[voice] ${id}: no voice.id in ps2Characters.json, using "${pick.name}" (${vid}). Pin it there to keep it.`)
   }
   if (used.has(vid)) console.warn(`[voice] WARNING ${id} shares voice ${vid} with another character`)
-  used.add(vid); voiceOf[id] = { id: vid, settings: def.voice?.settings || {} }
+  used.add(vid); voiceOf[id] = { id: vid, settings: src.settings || def?.voice?.settings || {} }
+}
+// pass 2: new names
+const NARR = /^(narrator|narrador|narradora|voz_?en_?off|voiceover)$/i
+const pinned = Object.entries(registry.characters).filter(([k, c]) => !NARR.test(k) && c.voice?.id).map(([, c]) => ({ id: c.voice.id, gender: genderOf(c.base), settings: c.voice.settings || {} }))
+const acct = account.map((v) => ({ id: v.voice_id, name: v.name, gender: acctGender(v), settings: {} }))
+for (const id of ids) {
+  if (voiceOf[id]) continue
+  const base = baseOf(id)
+  if (!base) console.warn(`[voice] ${id}: not in ps2Characters.json and no cast base; treating it as male`)
+  const g = genderOf(base), seed = hash(id)
+  const pools = [pinned.filter((v) => v.gender === g), acct.filter((v) => !v.gender || v.gender === g), pinned, acct]
+  let pick = null
+  for (const pool of pools) { const free = pool.filter((v) => !used.has(v.id)); if (free.length) { pick = free[seed % free.length]; break } }
+  if (!pick) {
+    const all = pools.find((p) => p.length); if (!all) throw new Error('no voices available at all (ps2Characters.json and the ElevenLabs account are empty)')
+    pick = all[seed % all.length]; console.warn(`[voice] WARNING ${id}: more speakers than voices, reusing ${pick.id}`)
+  }
+  if (FROM) pick = { id: `external:${id}`, settings: {} }
+  used.add(pick.id); voiceOf[id] = { id: pick.id, settings: pick.settings || {} }
+  console.warn(`[voice] ${id}: new character (${g}), assigned voice ${pick.name ? `"${pick.name}" ` : ''}${pick.id}. Put "voice" in the scene's cast entry or add it to ps2Characters.json to pin it.`)
 }
 
 const tmp = fs.mkdtempSync(path.join(process.env.CLAUDE_JOB_DIR || os.tmpdir(), 'voice-cine-'))
