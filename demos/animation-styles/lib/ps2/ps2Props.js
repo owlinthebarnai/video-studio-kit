@@ -144,7 +144,7 @@ export const LIB = {
     k.cyl(q, 0.0088, 0.0088, 0.012, '#ff5a10', 0, 0.105, 0, 6, null, { emit: '#ff4000' }); k.cyl(q, 0.0082, 0.0082, 0.01, '#8a8a8a', 0, 0.116, 0, 6)
     q.rotation.z = 0.9; q.position.set(0.02, 0.01, 0); g.add(q)
     return g } },
-  cadena_oro: { kind: 'body', attach: { bone: 'chest', anchor: 'neck', off: [0, -0.02, 0.02] }, build(T) {
+  cadena_oro: { kind: 'body', conform: 'chain', attach: { bone: 'chest', anchor: 'neck', off: [0, -0.02, 0.02] }, build(T) {
     const k = kit(T), g = new T.Group(), gold = '#e8b820'
     k.tor(g, 0.1, 0.007, gold, 0, -0.04, 0.06, [0, 0, Math.PI], Math.PI, { shine: 45 })
     k.cyl(g, 0.02, 0.02, 0.008, gold, 0, -0.145, 0.07, 8, [Math.PI / 2, 0, 0], { shine: 45 }); k.sph(g, 0.011, '#d02030', 0, -0.145, 0.078, null, { shine: 45 })

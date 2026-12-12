@@ -27,10 +27,20 @@ export function talkEnergy(lines, voice, t) {
     const f = t * voice.envFps, a = Math.floor(f), k = f - a, v = voice.env
     return { char: l.char, e: ((v[a] ?? 0) * (1 - k) + (v[a + 1] ?? 0) * k) / 100 }
   }
-  const w = l.words?.find((x) => t >= x.start && t <= x.end)
-  if (!w) return { char: l.char, e: 0.06 }
-  const u = (t - w.start) / Math.max(0.05, w.end - w.start)
-  return { char: l.char, e: Math.pow(Math.sin(Math.PI * Math.min(1, u)), 0.6) * (0.65 + 0.35 * Math.abs(Math.sin(t * 21))) }
+  // no recorded audio (silent render / stills): a synthetic envelope with a syllable cadence, a pure function of t and the line. Each word is split into
+  // syllables (about one per 2.6 letters); every syllable is a rounded pulse with its own hash-based height, so the mouth opens and closes at speech pace.
+  const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x) }
+  const wi = l.words?.findIndex((x) => t >= x.start && t <= x.end) ?? -1
+  if (wi >= 0) {
+    const w = l.words[wi], n = Math.max(1, Math.round(String(w.text || '').replace(/[^\p{L}]/gu, '').length / 2.6)), u = (t - w.start) / Math.max(0.05, w.end - w.start) * n, k = Math.min(n - 1, Math.floor(u))
+    return { char: l.char, e: Math.pow(Math.sin(Math.PI * Math.min(1, u - k)), 0.7) * (0.55 + 0.45 * hash(l.i * 31 + wi * 7 + k)) }
+  }
+  if (l.words?.length) return { char: l.char, e: 0.04 }   // pause between words: closed
+  const ph = (t - l.start) * 4.4, k = Math.floor(ph)   // a line without word times: steady 4.4 syllables per second
+  return { char: l.char, e: Math.pow(Math.sin(Math.PI * (ph - k)), 0.7) * (0.55 + 0.45 * hash((l.i || 0) * 31 + k)) }
 }
+
+/** mouth level for PS2-style lip-sync: 0 closed, 1 half open, 2 open (three crisp states, no in-betweens) */
+export const mouthLevel = (e) => (e < 0.14 ? 0 : e < 0.45 ? 1 : 2)
 
 export const totalSeconds = (lines) => (lines.length ? lines[lines.length - 1].end : 0) + TAIL

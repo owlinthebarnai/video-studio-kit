@@ -290,6 +290,71 @@ function mount(THREE, bone, obj, { at, unit = 1, off = [0, 0, 0], rot = [0, 0, 0
   return holder
 }
 
+// ---- PS2 mouth: for rigs with neither a jaw bone nor mouth morph targets (Mixamo). A small pixel-art decal, glued to the Head bone and SHRINK-WRAPPED onto the
+// real face (rays against the skinned mesh at the idle pose, so it sits 1.2 mm off the skin everywhere and never floats). Three states: closed (the face's own painted
+// mouth shows, decal hidden), half open, open. cast/registry can tune it with outfit-independent "mouth": { dx, dy, w } (metres, in head-relative units).
+function mouthTexture(THREE, level) {
+  const W = 16, H = 8, c = document.createElement('canvas'); c.width = W; c.height = H
+  const x = c.getContext('2d'), px = (col, a, b, w = 1, h = 1) => { x.fillStyle = col; x.fillRect(a, b, w, h) }
+  if (level === 1) { px('#5a2326', 3, 3, 10, 2); px('#2a0b0e', 4, 3, 8, 2); px('#7a3a3a', 4, 2, 8, 1); px('#7a3a3a', 4, 5, 8, 1) }                              // half open: a dark slit with lips
+  else { px('#6a2a2e', 3, 1, 10, 6); px('#2a0a0d', 4, 2, 8, 4); px('#f2eee6', 5, 2, 6, 1); px('#b04a5a', 6, 5, 4, 1); px('#6a2a2e', 2, 3, 1, 2); px('#6a2a2e', 13, 3, 1, 2) }   // open: lips, teeth, tongue
+  const t = new THREE.CanvasTexture(c); t.magFilter = t.minFilter = THREE.NearestFilter; t.colorSpace = THREE.SRGBColorSpace; t.generateMipmaps = false; return t
+}
+function buildMouth(THREE, ch, def, root) {
+  const head = ch.bones.head; if (!head || ch.bones.jaw) return null
+  const a = ch.anchors, tune = def.mouth || {}, w = (tune.w ?? 0.27) * a.headW, h = w * 0.5
+  const origin = a.mouth.clone().add(new THREE.Vector3(tune.dx || 0, tune.dy || 0, 0)), rc = new THREE.Raycaster(), meshes = []
+  root.traverse((o) => { if (o.isMesh) meshes.push(o) })
+  const cast = (o, d) => { rc.set(o, d); rc.far = 0.6; const hit = rc.intersectObjects(meshes, false)[0]; return hit ? hit.point.clone() : null }
+  return withIdlePose(THREE, root, ch.logical.idle, () => {
+    root.updateMatrixWorld(true)
+    const F = new THREE.Vector3(0, 0, 1), back = F.clone().negate(), up = new THREE.Vector3(0, 1, 0)
+    const o0 = origin.clone().addScaledVector(F, 0.3), p0 = cast(o0, back)
+    if (!p0) { console.warn(`[ps2] ${ch.id}: no face surface found for the mouth decal`); return null }
+    const e = 0.012, pr = cast(o0.clone().addScaledVector(new THREE.Vector3(1, 0, 0), e), back), pu = cast(o0.clone().addScaledVector(up, e), back)
+    const n = pr && pu ? new THREE.Vector3().crossVectors(pu.clone().sub(p0), pr.clone().sub(p0)).normalize() : F.clone()
+    if (n.dot(F) < 0) n.negate()
+    const tx = new THREE.Vector3().crossVectors(up, n).normalize(), ty = new THREE.Vector3().crossVectors(n, tx).normalize()   // tangent frame on the face
+    const geo = new THREE.PlaneGeometry(w, h, 8, 4), pos = geo.attributes.position
+    head.updateWorldMatrix(true, false)
+    for (let i = 0; i < pos.count; i++) {   // shrink-wrap every vertex onto the skin, then into the head bone's space
+      const q = p0.clone().addScaledVector(tx, pos.getX(i)).addScaledVector(ty, pos.getY(i)), hit = cast(q.clone().addScaledVector(n, 0.06), n.clone().negate()) || q
+      const v = head.worldToLocal(hit.addScaledVector(n, 0.0012)); pos.setXYZ(i, v.x, v.y, v.z)
+    }
+    geo.computeVertexNormals()
+    const mat = new THREE.MeshPhongMaterial({ map: mouthTexture(THREE, 2), alphaTest: 0.5, shininess: 4, specular: 0x0c0c0c, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+    const mesh = new THREE.Mesh(geo, mat); mesh.name = 'ps2-mouth'; mesh.frustumCulled = false; mesh.visible = false; head.add(mesh)
+    const tex = [null, mouthTexture(THREE, 1), mat.map]
+    return { mesh, set(level) { mesh.visible = level > 0; if (level > 0 && mat.map !== tex[level]) { mat.map = tex[level]; mat.needsUpdate = true } } }
+  })
+}
+
+// ---- neck chain: a link tube whose every point is ray-projected onto the torso at the idle pose (3 mm off the skin), then parented to the chest bone: it follows the
+// chest contour instead of hanging as a rigid U in front of it. A small pendant sits at the lowest point.
+function conformChain(THREE, ch, root, o = {}) {
+  const bone = ch.bones.chest || ch.bones.spine; if (!bone) return null
+  const a = ch.anchors, R = (o.halfWidth ?? 0.46) * a.headW, drop = (o.drop ?? 0.8) * a.headW, N = 16, rc = new THREE.Raycaster(), meshes = []
+  root.traverse((m) => { if (m.isMesh) meshes.push(m) })
+  return withIdlePose(THREE, root, ch.logical.idle, () => {
+    root.updateMatrixWorld(true); bone.updateWorldMatrix(true, false)
+    const pts = []
+    for (let i = 0; i <= N; i++) {
+      const sA = (i / N) * Math.PI, x = a.neck.x + Math.cos(sA) * R, y = a.neck.y - 0.01 - Math.sin(sA) * drop
+      rc.set(new THREE.Vector3(x, y, a.chestZ + 0.4), new THREE.Vector3(0, 0, -1)); rc.far = 0.9
+      const hit = rc.intersectObjects(meshes, false)[0]; if (!hit) continue
+      pts.push(bone.worldToLocal(hit.point.clone().add(new THREE.Vector3(0, 0, 0.0035))))
+    }
+    if (pts.length < 6) { console.warn(`[ps2] ${ch.id}: chain: no torso surface found`); return null }
+    const holder = new THREE.Group(); holder.name = 'ps2-attach'
+    const mat = new THREE.MeshPhongMaterial({ color: 0xe8b820, shininess: 30, specular: 0x8a6a10, flatShading: true })
+    const sc = bone.matrixWorld.getMaxScaleOnAxis() || 1
+    holder.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 40, 0.0042 / sc, 5), mat))
+    const low = pts.reduce((m, p) => (p.y < m.y ? p : m), pts[0]), pend = new THREE.Mesh(new THREE.SphereGeometry(0.011 / sc, 8, 6), new THREE.MeshPhongMaterial({ color: 0xd02030, shininess: 30, specular: 0x501010, flatShading: true }))
+    pend.position.copy(low).add(new THREE.Vector3(0, -0.006 / sc, 0.006 / sc)); holder.add(pend)
+    bone.add(holder); return holder
+  })
+}
+
 // run fn() with the skeleton in frame 0 of the idle clip, then put every bone back. Hand props are mounted from this pose so a mug is
 // upright (and a clipboard faces the camera) while the character stands at rest, whatever the rig's own hand axes are.
 function withIdlePose(THREE, root, clip, fn) {
@@ -325,6 +390,16 @@ export function resolveCharacter(registry, id, cast = {}) {
   out.outfit = merge({}, arch?.outfit, def.outfit, cast.outfit, cast.colors ? { colors: cast.colors } : null, cast.logo ? { logo: cast.logo } : null)
   out.attach = [...(cast.attach ?? def.attach ?? arch?.attach ?? [])]
   return out
+}
+
+// explicit Mixamo gestures (clips anim_*.glb in animations/, see mixamo-fetch.mjs --only gestures): a gesture whose clip is missing falls back to 'talk' (point to its
+// procedural pose), so a scene never breaks. Kept here, not in the registry, so a fresh checkout without Mixamo files still resolves every name.
+const IDLE_BASE = ['mx_idle', 'Idle', 'Unarmed_Idle']
+export const GESTURE_MAP = {
+  point: { clip: ['anim_point', 'Pointing', 'Point'], base: IDLE_BASE, proc: 'point' },
+  shrug: { clip: ['anim_shrug'], base: IDLE_BASE, fallback: 'talk' }, dismiss: { clip: ['anim_dismiss'], base: IDLE_BASE, fallback: 'talk' },
+  argue: { clip: ['anim_argue'], base: IDLE_BASE, fallback: 'talk' }, laugh: { clip: ['anim_laugh'], base: IDLE_BASE, fallback: 'talk' },
+  defeated: { clip: ['anim_defeated'], base: IDLE_BASE, fallback: 'talk' },
 }
 
 async function sharedClips(THREE, registry) {
@@ -400,7 +475,7 @@ export async function loadCharacter(THREE, id, registry, cast = {}) {
     } catch (e) { console.warn(`[ps2] ${id}: bad animation file ${file}: ${e.message}`) }
   }
   const shared = await sharedClips(THREE, registry)
-  const spec = merge({}, registry.animMap, Object.fromEntries(Object.entries(def.animations || {}).map(([k, v]) => [k, v === null ? null : (isObj(v) ? v : { clip: v })])))
+  const spec = merge({}, registry.animMap, GESTURE_MAP, Object.fromEntries(Object.entries(def.animations || {}).map(([k, v]) => [k, v === null ? null : (isObj(v) ? v : { clip: v })])))
   const logical = {}, proc = {}, lacking = []
   for (const [name, s0] of Object.entries(spec)) {
     if (!s0) continue
@@ -410,6 +485,7 @@ export async function loadCharacter(THREE, id, registry, cast = {}) {
     if (hit && s.proc && (usedBase || s.always)) proc[name] = s.proc
     if (!hit && s.proc) proc[name] = s.proc
     if (hit) logical[name] = own[hit.name] === hit || hit.userData?.retargeted ? hit : retargetClip(THREE, hit, root)
+    else if (s.fallback && logical[s.fallback]) logical[name] = logical[s.fallback]   // gesture clip not downloaded: play 'talk' instead
     else if (!s.proc) lacking.push(name)
   }
   if (lacking.length && !fallback) console.warn(`[ps2] ${id}: no clip for ${lacking.join(', ')} (idle + procedural motion stands in). Clips found: ${[...Object.keys(own), ...Object.keys(shared)].slice(0, 12).join(', ') || '(none)'}…`)
@@ -426,6 +502,7 @@ export async function loadCharacter(THREE, id, registry, cast = {}) {
   ch.attachProp = (spec) => {
     const o = typeof spec === 'string' ? { prop: spec } : spec, lib = LIB[o.prop]
     if (!lib) { console.warn(`[ps2] ${id}: attach: unknown prop "${o.prop}" (have: ${propNames().join(', ')})`); return null }
+    if (lib.conform === 'chain') { const h = conformChain(THREE, ch, root, o); if (h) { ch.attached.push({ prop: o.prop, bone: 'chest', holder: h }); return h } }   // falls through to the rigid version if no surface is found
     const A = lib.attach || {}, boneWant = o.bone || A.bone || 'head', anchorName = o.anchor ?? A.anchor
     const hit = resolveBoneName(bones, boneWant)
     if (!hit) { console.warn(`[ps2] ${id}: attach "${o.prop}": no "${boneWant}" bone in this rig (found: ${Object.keys(bones).join(', ')})`); return null }
@@ -441,6 +518,7 @@ export async function loadCharacter(THREE, id, registry, cast = {}) {
   }
   for (const s of def.attach || []) if (!fallback || bones.head) ch.attachProp(s)
 
+  ch.mouth = buildMouth(THREE, ch, def, root)   // Mixamo etc.: a shrink-wrapped 3-state decal; null if the rig has a jaw bone (the animator drives it)
   // ---- logo on the chest -----------------------------------------------------------------------------------------------
   if (outfit.logo && bones.chest) {
     const L = typeof outfit.logo === 'string' ? { kind: outfit.logo } : outfit.logo, { tex, aspect } = logoTexture(THREE, L)

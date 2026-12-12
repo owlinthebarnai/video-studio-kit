@@ -1,5 +1,7 @@
 // Downloads the PS2 cast and the six shared animations from Mixamo into assets/models/ps2/inbox/ (then run: node ps2-ingest.mjs --share-anims --force).
-//   node mixamo-fetch.mjs [--only characters|animations] [--list]
+//   node mixamo-fetch.mjs [--only characters|animations|gestures] [--list]
+//   --only gestures: the six comic gestures (anim_shrug, anim_point, anim_dismiss, anim_argue, anim_laugh, anim_defeated), each skipped if its .fbx / .glb
+//   already exists in inbox/, inbox/_done/ or animations/. Export settings for every clip: FBX binary (fbx7_2019), without skin, 30 fps, keyframe reduction none.
 // A visible Chrome window opens with a saved profile (.mixamo-profile/, git-ignored). The first time, log in to Adobe in that window yourself;
 // the script notices the session and goes on by itself. Later runs reuse the session. The password is never typed by the script or sent anywhere.
 // NOTE: written against Mixamo's web API as the site's own page uses it; if Mixamo changes it the script prints the raw response and stops.
@@ -21,6 +23,11 @@ const ANIMS = [
   ['idle', ['Breathing Idle', 'Idle']], ['talk', ['Talking']], ['angry', ['Angry', 'Yelling']],
   ['shock', ['Terrified', 'Reacting', 'Surprised']], ['walk', ['Walking']], ['fall', ['Falling Flat Impact']],
 ]
+const GESTURES = [
+  ['anim_shrug', ['Shrugging']], ['anim_point', ['Pointing']], ['anim_dismiss', ['Dismissing Gesture']],
+  ['anim_argue', ['Standing Arguing']], ['anim_laugh', ['Laughing']], ['anim_defeated', ['Disappointed', 'Defeated']],
+]
+const have = (file) => [path.join(INBOX, file + '.fbx'), path.join(INBOX, file + '.glb'), path.join(INBOX, '_done', file + '.fbx'), path.join(HERE, 'assets/models/ps2/animations', file + '.glb')].some((f) => fs.existsSync(f))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 fs.mkdirSync(INBOX, { recursive: true })
 
@@ -76,25 +83,31 @@ async function save(url, outName) {
 }
 
 let lastChar = null; const report = []
-if (only !== 'animations') for (const [file, names] of CAST) {
+const doAll = !only, doChars = doAll || only === 'characters', doAnims = doAll || only === 'animations', doGest = doAll || only === 'gestures'
+async function exportAnim(file, names, label) {
+  const a = await find('Motion%2CMotionPack', names); console.log(`${file}: ${a.name}`)
+  const d = must(await api(`/products/${a.id}?similar=0&character_id=${lastChar.id}`), 'animation details').details
+  const g = d.gms_hash, params = (g.params || []).map((p) => p[1]).join(',')
+  must(await api('/animations/export', {
+    character_id: lastChar.id, product_name: a.name, type: 'Motion',
+    gms_hash: [{ ...g, params, 'arm-space': 0, inplace: false, mirror: false, trim: [0, 100], overdrive: 0 }],
+    preferences: { format: 'fbx7_2019', fps: '30', reducekf: '0', skin: 'false' },
+  }), 'export animation')
+  await save(await waitJob(lastChar.id), file); report.push(`${file}.fbx <- ${a.name} (without skin, 30 fps${label || ''})`)
+}
+if (doChars) for (const [file, names] of CAST) {
   const c = await find('Character', names); console.log(`${file}: ${c.name}`)
   must(await api('/animations/export', { character_id: c.id, preferences: { format: 'fbx7_2019', mesh_motionpack: 't-pose' }, product_name: c.name, type: 'Character' }), 'export character')
   await save(await waitJob(c.id), file); lastChar = c; report.push(`${file} <- ${c.name}`)
 }
-if (only !== 'characters') {
+if (doAnims || doGest) {
   lastChar ||= await find('Character', CAST[CAST.length - 1][1])
   must(await api('/characters/update_primary', { primary_character_id: lastChar.id }), 'set primary character')
-  for (const [file, names] of ANIMS) {
-    const a = await find('Motion%2CMotionPack', names); console.log(`${file}: ${a.name}`)
-    const d = must(await api(`/products/${a.id}?similar=0&character_id=${lastChar.id}`), 'animation details').details
-    const g = d.gms_hash, params = (g.params || []).map((p) => p[1]).join(',')
-    must(await api('/animations/export', {
-      character_id: lastChar.id, product_name: a.name, type: 'Motion',
-      gms_hash: [{ ...g, params, 'arm-space': 0, inplace: false, mirror: false, trim: [0, 100], overdrive: 0 }],
-      preferences: { format: 'fbx7_2019', fps: '30', reducekf: '0', skin: 'false' },
-    }), 'export animation')
-    await save(await waitJob(lastChar.id), file); report.push(`${file}.fbx <- ${a.name} (without skin, 30 fps)`)
+  if (doAnims) for (const [file, names] of ANIMS) await exportAnim(file, names)
+  if (doGest) for (const [file, names] of GESTURES) {
+    if (have(file)) { console.log(`${file}: already there, skipped`); report.push(`${file}: already there`); continue }
+    try { await exportAnim(file, names) } catch (e) { console.error(`${file}: FAILED (${e.message}); the engine falls back to "talk" for it`); report.push(`${file}: FAILED, falls back to talk`) }
   }
 }
-console.log('\nDownloaded:\n  ' + report.join('\n  ') + '\n\nNext: node ps2-ingest.mjs --share-anims --force')
+console.log('\nDownloaded:\n  ' + report.join('\n  ') + '\n\nNext: node ps2-ingest.mjs')
 await browser.close()

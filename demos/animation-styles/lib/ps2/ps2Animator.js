@@ -14,6 +14,7 @@
 // Crossfades are 0.3 s, evaluated as weights from the cue time (the stateless equivalent of crossFadeTo), chained so cues closer than
 // 0.3 s still blend without a pop. A third layer (life) adds breathing, weight shift, listening nods, speech emphasis and head gaze.
 import { findBones, roleOf } from './ps2Rig.js'
+import { mouthLevel } from './ps2Timing.js'
 
 export const FADE = 0.3
 const YAW_MAX = 35 * Math.PI / 180, PITCH_MAX = 15 * Math.PI / 180
@@ -22,6 +23,10 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
 const TAU = Math.PI * 2, S = Math.sin
 const hash01 = (str) => { let h = 2166136261; for (const c of String(str)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) } return ((h >>> 0) % 100003) / 100003 }   // FNV-1a: same id, same number, always
 const NONLOOP = /death|fall|lie_down|standup|sit_.*down/i
+// explicit gestures: the real Mixamo pose rules, so the procedural arm layer fades out while one plays. shrug / dismiss / point / defeated play once and hold the last pose
+// until the next cue; argue and laugh loop.
+export const GESTURES = new Set(['shrug', 'point', 'dismiss', 'argue', 'laugh', 'defeated'])
+const ONESHOT = new Set(['shrug', 'point', 'dismiss', 'defeated'])
 
 export class CharacterAnimator {
   constructor(THREE, ch) {
@@ -35,7 +40,7 @@ export class CharacterAnimator {
     for (const [name, src] of Object.entries(ch.logical)) {
       let e = byClip.get(src)
       if (!e) {
-        const loop = !(name === 'fall' || NONLOOP.test(src.name))
+        const loop = !(name === 'fall' || ONESHOT.has(name) || NONLOOP.test(src.name))
         // standing clips must not move the pelvis (Mixamo clips crouch or travel): drop the Hips position track so the feet stay on y = 0.
         // Only a one-shot fall keeps it, because lying down needs the pelvis to drop.
         const clip = loop ? new THREE.AnimationClip(src.name, src.duration, src.tracks.filter((t) => !(t.name.endsWith('.position') && roleOf(t.name.slice(0, t.name.lastIndexOf('.')))?.role === 'hips'))) : src
@@ -55,6 +60,9 @@ export class CharacterAnimator {
       }
     })
     this.hasMorph = this.morphs.length > 0
+    // eyelid morph targets (blink only exists where the model really has them: never geometry floating over the eyes)
+    this.blinks = []
+    ch.root.traverse((o) => { if (o.isMesh && o.morphTargetDictionary) { const ix = Object.keys(o.morphTargetDictionary).filter((k) => /blink|eyes?_?clos|eyelid/i.test(k)).map((k) => o.morphTargetDictionary[k]); if (ix.length) this.blinks.push({ mesh: o, idx: ix }) } })
     // finger bones per side (Mixamo "HandIndex1..3", "HandThumb1..3"...), to close the hand around a held prop
     this.fingers = { L: [], R: [] }
     ch.root.traverse((o) => { const m = o.isBone && /(left|right)hand(index|middle|ring|pinky|thumb)([123])$/i.exec(o.name.replace(/^mixamorig\d*:?/i, '')); if (m) this.fingers[m[1][0].toUpperCase()].push({ b: o, thumb: /thumb/i.test(m[2]), j: +m[3] }) })
@@ -106,9 +114,9 @@ export class CharacterAnimator {
     this.rot('chest', 0.012 * breath * k, 0, -0.016 * shift * k)
     this.rot('shoulderL', 0, 0, (0.018 * breath + 0.008 * sway) * k); this.rot('shoulderR', 0, 0, -(0.018 * breath - 0.008 * sway) * k)
     // arms never freeze in the rigid A-pose: they hang close to the body with a slight elbow bend, plus a tiny out-of-phase swing (less while gesturing)
-    const loose = k * (1 - 0.6 * c.speak), hd = (side) => (c.holdSide === side ? c.hold : 0)
-    this.arm('L', 0.03 * sway * loose, k * (REST_OUT + 0.025 * S(t * TAU / 6.1 + ph)), k * (REST_FORE + 0.04 * S(t * TAU / 4.7 + ph2)))
-    this.arm('R', 0.03 * S(t * TAU / 5.9 + ph2) * loose, k * (REST_OUT + 0.025 * S(t * TAU / 6.7 + ph3)), k * (REST_FORE + 0.04 * S(t * TAU / 5.1 + ph)))
+    const ak = c.armK ?? 1, loose = k * ak * (1 - 0.6 * c.speak), hd = (side) => (c.holdSide === side ? c.hold : 0)
+    this.arm('L', 0.03 * sway * loose, k * ak * (REST_OUT + 0.025 * S(t * TAU / 6.1 + ph)), k * ak * (REST_FORE + 0.04 * S(t * TAU / 4.7 + ph2)))   // ak: fades out while a real Mixamo gesture clip plays
+    this.arm('R', 0.03 * S(t * TAU / 5.9 + ph2) * loose, k * ak * (REST_OUT + 0.025 * S(t * TAU / 6.7 + ph3)), k * ak * (REST_FORE + 0.04 * S(t * TAU / 5.1 + ph)))
     // holding a prop (insert shots): elbow bent, hand lifted to the front, fingers closed around it
     for (const side of ['L', 'R']) {
       const h = hd(side); if (h < 1e-3) continue
@@ -125,12 +133,12 @@ export class CharacterAnimator {
     if (c.speak > 1e-3) {
       const n = c.spoken, I = 0.6 + 0.4 * (((n * 0.618 + this.seed) % 1 + 1) % 1), style = n % 3, w = c.speak * I, b = clamp(c.beat, 0, 1)
       const lead = n % 2 ? 'R' : 'L', off = lead === 'L' ? 'R' : 'L', sl = style === 2 ? 0.4 : 1, so = style === 1 ? 0.15 : 0.45
-      const swing = 0.5 + 0.5 * S(t * 3.1 + ph3), sw2 = 0.5 + 0.5 * S(t * 2.3 + ph)
+      const wa = w * ak, swing = 0.5 + 0.5 * S(t * 3.1 + ph3), sw2 = 0.5 + 0.5 * S(t * 2.3 + ph)
       hx += w * (0.11 * b + 0.02 * S(t * 5.1 + ph)); hy += w * 0.05 * S(t * 2.3 + ph2) * (style === 2 ? 2 : 1)
       // the leading hand rises to chest height on emphasis; the other follows more quietly; shoulders lift with the beat
-      this.arm(lead, w * sl * (0.3 + 0.35 * swing + 0.6 * b), w * sl * 0.05 * b, w * sl * (0.45 + 0.8 * b)); this.arm(off, w * so * (0.15 + 0.3 * sw2 + 0.35 * b), 0, w * so * (0.25 + 0.55 * b))
-      this.rot('shoulderL', 0, 0, w * 0.05 * b * (lead === 'L' ? 1 : 0.5)); this.rot('shoulderR', 0, 0, -w * 0.05 * b * (lead === 'R' ? 1 : 0.5))
-      this.rot('handL', w * 0.14 * b * (lead === 'L' ? 1 : 0.3), 0, 0); this.rot('handR', w * 0.14 * b * (lead === 'R' ? 1 : 0.3), 0, 0)
+      this.arm(lead, wa * sl * (0.3 + 0.35 * swing + 0.6 * b), wa * sl * 0.05 * b, wa * sl * (0.45 + 0.8 * b)); this.arm(off, wa * so * (0.15 + 0.3 * sw2 + 0.35 * b), 0, wa * so * (0.25 + 0.55 * b))
+      this.rot('shoulderL', 0, 0, wa * 0.05 * b * (lead === 'L' ? 1 : 0.5)); this.rot('shoulderR', 0, 0, -wa * 0.05 * b * (lead === 'R' ? 1 : 0.5))
+      this.rot('handL', wa * 0.14 * b * (lead === 'L' ? 1 : 0.3), 0, 0); this.rot('handR', wa * 0.14 * b * (lead === 'R' ? 1 : 0.3), 0, 0)
       this.rot('chest', w * 0.025 * b, 0, 0)
     }
     // gaze: neck takes 40 %, head 60 % of the turn, both limited so the neck never breaks
@@ -146,11 +154,12 @@ export class CharacterAnimator {
     // which cue is live, and which one it replaces
     let i = -1; for (let k = 0; k < this.cues.length; k++) if (this.cues[k].t <= t) i = k
     const list = i >= 0 ? this.cues.slice(0, i + 1) : [{ t: 0, anim: 'idle' }]
-    const aw = new Map(), al = new Map(), pw = {}
+    const aw = new Map(), al = new Map(), pw = {}; let gw = 0   // gw: how much of an explicit gesture clip is playing
     const feed = (anim, wt, local) => {
       const key = this.actions[anim] || this.actions.idle || null
       if (key) { aw.set(key, (aw.get(key) || 0) + wt); if (!al.has(key) || wt > 0.5) al.set(key, local) }
       const p = this.procs[anim]; if (p) pw[p] = (pw[p] || 0) + wt
+      if (GESTURES.has(anim) && this.actions[anim] && this.actions[anim] !== this.actions.talk && this.actions[anim] !== this.actions.idle) gw += wt
     }
     // chained crossfade: the newest cue takes its share of what is left, the older ones keep the rest
     let rem = 1
@@ -165,12 +174,20 @@ export class CharacterAnimator {
     // With every weight at 0 the mixer puts the bones back to their saved rest pose.
     this.mixer.update(0)
     const e = Math.max(0, Math.min(1, talk))
-    if (this.hasMorph) for (const m of this.morphs) for (const ix of m.idx) m.mesh.morphTargetInfluences[ix] = e * 0.9
+    // PS2 lip-sync: three crisp mouth states (closed / half / open) from the voice envelope, whatever the rig offers: morph targets, a jaw bone, or the painted decal
+    const lvl = mouthLevel(e); this._lvl = lvl
+    if (this.hasMorph) for (const m of this.morphs) for (const ix of m.idx) m.mesh.morphTargetInfluences[ix] = [0, 0.4, 0.9][lvl]
+    else if (this.ch.mouth) this.ch.mouth.set(lvl)
+    if (this.blinks.length) {   // a blink every 3-5 s (hash-jittered lattice), 0.16 s long, a pure function of t and the actor
+      const P = 4, st = (n) => this.seed * P + n * P + hash01(`b${this.seed}:${n}`), n = Math.floor((t - this.seed * P) / P); let b = 0
+      for (const m of [n, n - 1]) { const u = (t - st(m)) / 0.16; if (u >= 0 && u <= 1) b = Math.max(b, 1 - Math.abs(2 * u - 1)) }
+      for (const m of this.blinks) for (const ix of m.idx) m.mesh.morphTargetInfluences[ix] = b
+    }
     for (const [s, ang, sg] of this.armsDown) this.rot(s, 0, 0, -sg * ang)
     for (const [name, k] of Object.entries(pw)) if (k > 1e-3 && PROCS[name]) PROCS[name].call(this, t, Math.min(1, k), e)
     // life layer: calm = how much the body is free to idle (walking and falling own the pose)
     const calm = clamp(1 - (aw.get(this.actions.walk) || 0) * 0.85 - (aw.get(this.actions.fall) || 0), 0, 1)
-    this.life(t, { hold: clamp(hold, 0, 1), holdSide, calm, e, beat, speak: clamp(speak, 0, 1), spoken, listen: clamp(listen, 0, 1) * (1 - clamp(speak, 0, 1)), listened, gazeYaw, gazePitch })
+    this.life(t, { armK: 1 - clamp(gw, 0, 1), hold: clamp(hold, 0, 1), holdSide, calm, e, beat, speak: clamp(speak, 0, 1), spoken, listen: clamp(listen, 0, 1) * (1 - clamp(speak, 0, 1)), listened, gazeYaw, gazePitch })
     this._talked = e > 0.02
     this.ch.root.updateMatrixWorld(true)
   }
@@ -181,7 +198,7 @@ const PROCS = {
   talk(t, k, e) {
     const s1 = S(t * 7.3), s2 = S(t * 4.1 + 1.3), s3 = S(t * 5.7 + 0.4), a = k * e
     if (!this.hasMorph) {
-      this.rot('jaw', a * 0.45, 0, 0)
+      this.rot('jaw', k * [0, 0.18, 0.45][this._lvl || 0], 0, 0)
       this.rot('head', a * (0.05 + s1 * 0.05), a * s2 * 0.08, a * s3 * 0.03)
       this.rot('chest', a * 0.02 * s1, a * 0.03 * s2, 0)
       this.arm('L', a * 0.25 * (0.5 + 0.5 * S(t * 3.3 + 2)), a * 0.12 * (0.6 + 0.4 * s2), a * 0.55 * (0.5 + 0.5 * s3))
