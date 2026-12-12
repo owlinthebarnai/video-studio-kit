@@ -3,6 +3,7 @@
 //   node ps2-ingest.mjs --as sailor           name for the file(s) (default: the file name)
 //   node ps2-ingest.mjs --kind character      force character | prop | animations when the guess is wrong
 //   node ps2-ingest.mjs --share-anims         a character's own clips also join the shared animation library
+//   node ps2-ingest.mjs --only anim_a,anim_b   process just those inbox files (by name, without extension): used by Video Studio for on-demand Mixamo clips
 //   node ps2-ingest.mjs --draco               .fbx -> .glb with Draco mesh compression (the engine ships the decoder)
 //
 // .fbx  -> Blender CLI in headless mode (BLENDER=/path/to/blender, or `blender` on PATH, or /Applications/Blender.app) -> .glb
@@ -83,7 +84,8 @@ const guessKind = (i) => (i.skinned && i.meshes && i.bones.length >= 15 ? 'chara
 
 // ---- go --------------------------------------------------------------------------------------------------------------
 fs.mkdirSync(INBOX, { recursive: true })
-const files = fs.readdirSync(INBOX).filter((f) => /\.(glb|fbx)$/i.test(f) && !f.startsWith('.'))
+const ONLY = opt('only') ? opt('only').split(',').map((x) => slug(x)) : null
+const files = fs.readdirSync(INBOX).filter((f) => /\.(glb|fbx)$/i.test(f) && !f.startsWith('.') && (!ONLY || ONLY.includes(slug(f))))
 if (!files.length) { say(`Inbox is empty. Drop .glb / .fbx files in ${rel(INBOX)}/ and run this again.`); process.exit(0) }
 const reg = JSON.parse(fs.readFileSync(REG, 'utf8')); reg.archetypes ||= {}; reg.props ||= {}; reg.sharedAnimations ||= []
 let changed = false, failed = 0
@@ -125,7 +127,8 @@ for (const f of files) {
     if (info.clips.length && flag('share-anims')) { const ap = path.join(MODELS, 'animations', `${name}.glb`); fs.copyFileSync(dest, ap); reg.sharedAnimations.push(path.relative(HERE, ap).split(path.sep).join('/')); say(`  its ${info.clips.length} clips also joined the shared animation library`) }
     else if (info.clips.length) say(`  its ${info.clips.length} embedded clips play on this actor; add --share-anims to let every actor use them`)
   } else if (kind === 'animations') {
-    if (!reg.sharedAnimations.includes(mp)) reg.sharedAnimations.push(mp)
+    if (/^anim_/.test(name)) say('  anim_* clip: the loader finds animations/' + name + '.glb by name (no registry entry needed)')
+    else if (!reg.sharedAnimations.includes(mp)) reg.sharedAnimations.push(mp)
     say(`  added to sharedAnimations (${info.clips.length} clips). Universal names resolve via "animMap" in ps2Characters.json; edit it if your clip names differ.`)
   } else {
     const h = info.size[1] > 0.02 && info.size[1] < 3 ? +info.size[1].toFixed(2) : 0.3
@@ -134,5 +137,5 @@ for (const f of files) {
   }
   changed = true
 }
-if (changed) { fs.writeFileSync(REG, JSON.stringify(reg, null, 2) + '\n'); say(`\nUpdated ${rel(REG)}. Check it with:  node ps2-check.mjs`) }
+if (changed && !(ONLY && ONLY.every((n) => n.startsWith('anim_')))) { fs.writeFileSync(REG, JSON.stringify(reg, null, 2) + '\n'); say(`\nUpdated ${rel(REG)}. Check it with:  node ps2-check.mjs`) }
 if (failed) process.exit(1)

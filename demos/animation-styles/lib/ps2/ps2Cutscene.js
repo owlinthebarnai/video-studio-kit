@@ -1,7 +1,7 @@
 // ps2Cutscene: plays one cutscene script (scenes/*.json) with real .glb actors, cinematic shots, lip-sync and captions.
 // Everything is a pure function of t: draw(t) can be called for any t in any order.
 import * as THREE from 'three'
-import { loadCharacter, loadProp } from './ps2ModelLoader.js'
+import { loadCharacter, loadProp, dynamicAnimNames } from './ps2ModelLoader.js'
 import { CharacterAnimator } from './ps2Animator.js'
 import { Cinematography } from './ps2Cinematography.js'
 import { PS2Post } from './ps2Post.js'
@@ -18,7 +18,7 @@ const easeIO = (u) => { u = Math.max(0, Math.min(1, u)); return u < 0.5 ? 4 * u 
 const BODY_FOLLOW = 30 * Math.PI / 180   // the head leads; the body only turns when the target is further than this
 const angDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d }   // shortest turn from a to b
 //
-// SCRIPT KEYS (besides cast / props / dialogue / shots / anims / tints / lighting / moves, see PS2-CINEMATICS.md):
+// SCRIPT KEYS (besides extraAnims: [{ name, query, loop? }] = on-demand Mixamo clips, see PS2-CINEMATICS.md; cast / props / dialogue / shots / anims / tints / lighting / moves, see PS2-CINEMATICS.md):
 //   set, env { time, fog }       the stage and its time of day
 //   actions: [                    physical acting on the timeline (at: seconds, or { line, offset }):
 //     { do: 'moveTo',     char, to: [x,y,z] | 'actorId' | 'propId', at, dur?, speed?, face?: id }   walks there (walk clip), turns to `face` on arrival
@@ -46,8 +46,9 @@ export async function createCutscene({ renderer, W, H, scenePath, lw = 405, lh =
   const offIds = new Set([...script.dialogue.filter((d) => NARR.test(d.char)).map((d) => d.char), ...Object.entries(script.cast).filter(([id, p]) => p.offscreen || NARR.test(id)).map(([id]) => id)])
   const isOff = (i) => !!(script.dialogue[i]?.offscreen || offIds.has(script.dialogue[i]?.char))
   const ids = [...new Set([...Object.keys(script.cast), ...script.dialogue.map((d) => d.char)])].filter((id) => !offIds.has(id))
+  const dynAnims = dynamicAnimNames(script, registry)   // custom animation names (cine.extraAnims) -> animations/anim_<name>.glb if downloaded, else 'talk'
   for (const id of ids) {
-    const p = script.cast[id] || { pos: [0, 0, 0] }, c = await loadCharacter(THREE, id, registry, p)
+    const p = script.cast[id] || { pos: [0, 0, 0] }, c = await loadCharacter(THREE, id, registry, p, { dynAnims })
     c.root.position.set(...p.pos); chars[id] = c; scene.add(c.root); animators[id] = new CharacterAnimator(THREE, c)
   }
   for (const [id, p] of Object.entries(script.props || {})) { const pr = await loadProp(THREE, id, registry, p); pr.root.position.set(...p.pos); if (p.rotY) pr.root.rotation.y = p.rotY; pr.spec = p; props[id] = pr; scene.add(pr.root) }

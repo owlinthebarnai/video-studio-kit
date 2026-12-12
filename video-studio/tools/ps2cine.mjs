@@ -48,6 +48,11 @@ const ACTIONS = ['moveTo', 'lookAt', 'handPropTo'];   // the physical-acting com
 const PACES = ['fast', 'normal', 'slow'];
 const GESTURES = ['shrug', 'point', 'dismiss', 'argue', 'laugh', 'defeated'];   // explicit Mixamo gestures (a missing clip plays "talk": the engine never breaks)
 const ANIMS = ['idle', 'talk', 'angry', 'shock', 'walk', 'fall', 'wave', 'run', 'cheer', 'punch', 'hit', ...GESTURES];
+const ANIM_DIR = path.join(DEMO, 'assets/models/ps2/animations'), INBOX_DIR = path.join(DEMO, 'assets/models/ps2/inbox');
+export const MAX_EXTRA_ANIMS = 2;   // safety cap: new Mixamo clips fetched per video
+export const animSlug = (n) => String(n ?? '').toLowerCase().replace(/^anim_/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+// every clip already downloaded (anim_<name>.glb) is an animation the generator can use for free
+export const localAnims = () => { try { return fs.readdirSync(ANIM_DIR).filter((f) => /^anim_.+\.glb$/.test(f)).map((f) => f.slice(5, -4)); } catch { return []; } };
 const ZONES = ['skin', 'hair', 'shirt', 'pants', 'shoes', 'belt', 'trim'];
 
 export function ps2Catalog() {
@@ -55,7 +60,8 @@ export function ps2Catalog() {
   const arche = Object.entries(r.archetypes).map(([id, a]) => ({ id, label: a.label, zones: Object.keys(a.materials || a.zones || {}) }));
   for (const [id, d] of Object.entries(r.props || {})) if (props[d.builder]) props[id] = props[d.builder];   // registry aliases (e.g. paella -> paella_pan)
   const names = Object.entries(r.characters).map(([id, c]) => ({ id, base: c.base, name: c.name, voice: c.voice?.hint || '' }));
-  return { archetypes: arche, names, props, stages: STAGES, shots: SHOTS, anims: ANIMS, zones: ZONES, animations: Object.keys(r.animMap || {}), actions: ACTIONS, env: { times: ENV_TIMES }, audio: listAudio() };
+  const local = localAnims(), downloaded = local.filter((n) => !ANIMS.includes(n));
+  return { archetypes: arche, names, props, stages: STAGES, shots: SHOTS, anims: [...ANIMS, ...downloaded], downloaded, maxExtra: MAX_EXTRA_ANIMS, zones: ZONES, animations: Object.keys(r.animMap || {}), actions: ACTIONS, env: { times: ENV_TIMES }, audio: listAudio() };
 }
 
 export function ps2Prompt() {
@@ -66,6 +72,7 @@ Archetypes (every character MUST use one as "base"; many characters may share on
 ${c.archetypes.map((a) => `- ${a.id}: ${a.label}. Recolourable zones: ${a.zones.join(', ') || 'none'}`).join('\n')}
 Names already known to the engine (use their id as the cast id to inherit base + ElevenLabs voice; any new id is fine, it gets a voice of its own): ${c.names.map((n) => `${n.id} = ${n.base}${n.voice ? ` (${n.voice})` : ''}`).join('; ')}.
 Universal animations (every archetype plays all of them): ${c.anims.join(', ')}.
+${c.downloaded.length ? `Extra animations already downloaded from Mixamo (free to use, same as the universal ones): ${c.downloaded.join(', ')}.\n` : ''}ALWAYS prefer the animations that already exist above. ONLY when one specific gag or punchline really needs a movement that is not in the list (facepalm, silly_dance, praying, clapping...), declare it in "extraAnims": [{ "name": "facepalm", "query": "Facepalm" (the Mixamo search term, in English), "loop": false }] (MAX ${c.maxExtra} per video; loop true only for dances / repeating motions) and use that name in dialogue[].anim, react or anims. It is downloaded automatically before the render; if Mixamo is not available the actor plays "talk", so the scene never breaks. Do not declare one for something an existing animation already covers.
 GESTURES: choose the "anim" of EVERY dialogue line from the INTENT of that sentence, so nobody just talks with the same loop. shrug = "no sé", "qué le vamos a hacer", resignation, excuse. point = accusing, showing something or somebody, "¡ese!", "mira allí". dismiss = brushing something off, "bah", "déjalo", "no me vengas con eso". argue = heated debate, complaining, shouting back, insisting. laugh = a joke, mockery, relief. defeated = bad news, giving up, "se acabó", a failure, shame. angry = rage, a threat. shock = surprise, fear (also as "react" for the listener). talk = neutral explanation. walk / idle / fall happen through actions and "then". Never use the same anim on two consecutive lines of the same actor unless it is "talk"; use "react": { listenerId: "laugh" | "shock" | "defeated" | "shrug" } on the listener when the line earns it. A gesture plays during the line and the actor relaxes right after it.
 Accessories: head: ${Object.entries(c.props).filter(([, v]) => v.kind === 'head').map(([k]) => k).join(', ')}. hand: ${Object.entries(c.props).filter(([, v]) => v.kind === 'hand').map(([k]) => k).join(', ')} (bone rightHand or leftHand). body: ${Object.entries(c.props).filter(([, v]) => v.kind === 'body').map(([k]) => k).join(', ')}. scene props (for "props"): ${Object.entries(c.props).filter(([, v]) => v.kind === 'scene').map(([k]) => k).join(', ')}.
 Sets (${c.stages.length}; "set" must be one of them; pick the one that fits the story: a bar scene on "bar", a chase on "street", an interview on "office"):
@@ -108,6 +115,7 @@ export const PS2_CINE_SCHEMA = {
     lighting: { type: 'array', items: { type: 'object', properties: { state: { type: 'string', enum: LIGHT_STATES } } } },
     dialogue: { type: 'array', items: { type: 'object', required: ['char', 'text'], properties: { char: { type: 'string' }, text: { type: 'string' }, anim: { type: 'string' }, react: { type: 'object' }, then: { type: 'object' } } } },
     shots: { type: 'array', items: { type: 'object', required: ['type'], properties: { line: { type: 'integer' }, offset: { type: 'number' }, type: { type: 'string', enum: SHOTS }, id: { type: 'string' }, item: { type: 'string' }, of: { type: 'string' }, part: { type: 'string' }, char: { type: 'string' } } } },
+    extraAnims: { type: 'array', maxItems: MAX_EXTRA_ANIMS, items: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, query: { type: 'string' }, loop: { type: 'boolean' } } } },
     anims: { type: 'array', items: { type: 'object' } }, tints: { type: 'array', items: { type: 'object' } }, fadeOut: { type: 'number' },
   },
 };
@@ -166,10 +174,18 @@ export function cleanCine(raw) {
     }
   }
   for (const s of cine.shots) if (s.char && !cine.cast[s.char]) delete s.char;   // a shot never aims at somebody who has no body (narrator)
+  { // extraAnims: [{ name, query, loop }], max 2, name = clean slug, never a built-in name; every animation reference may use the catalog or a declared name
+    const seen = new Set();
+    cine.extraAnims = (Array.isArray(cine.extraAnims) ? cine.extraAnims : []).map((e) => (typeof e === 'string' ? { name: e } : e)).filter((e) => e && typeof e === 'object').map((e) => { const name = animSlug(e.name || e.query), query = String(e.query || name.replace(/_/g, ' ')).replace(/[^\p{L}\p{N} '-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60); return { name, query: query || name.replace(/_/g, ' '), loop: e.loop === true }; })
+      .filter((e) => { if (!e.name) { fix('extraAnims: entry without a usable name removed'); return false; } if (ANIMS.includes(e.name)) { fix(`extraAnims "${e.name}" is already a built-in animation: not downloaded`); return false; } if (seen.has(e.name)) return false; seen.add(e.name); return true; });
+    if (cine.extraAnims.length > MAX_EXTRA_ANIMS) { fix(`extraAnims: ${cine.extraAnims.length} -> ${MAX_EXTRA_ANIMS} (cap per video)`); cine.extraAnims.length = MAX_EXTRA_ANIMS; }
+    if (!cine.extraAnims.length) delete cine.extraAnims;
+    var okAnim = (a) => { const k = animSlug(a); return c.anims.includes(a) ? a : c.anims.includes(k) ? k : (cine.extraAnims || []).some((e) => e.name === k) ? k : null; };
+  }
   for (const d of cine.dialogue) {
     d.text = String(d.text).replace(/https?:\/\/\S+/g, '').replace(/@\w+/g, '').trim();   // house rule: no links or handles in videos
-    if (d.anim && !c.anims.includes(d.anim)) { fix(`line "${d.text.slice(0, 20)}": animation "${d.anim}" -> talk`); d.anim = 'talk'; }
-    if (d.react && typeof d.react === 'object') for (const [who, an] of Object.entries(d.react)) if (!cine.cast[who] || !c.anims.includes(an)) { fix(`line "${d.text.slice(0, 20)}": react ${who}:${an} removed`); delete d.react[who]; }
+    if (d.anim) { const k = okAnim(d.anim); if (k) d.anim = k; else { fix(`line "${d.text.slice(0, 20)}": animation "${d.anim}" -> talk`); d.anim = 'talk'; } }
+    if (d.react && typeof d.react === 'object') for (const [who, an] of Object.entries(d.react)) { const k = okAnim(an); if (!cine.cast[who] || !k) { fix(`line "${d.text.slice(0, 20)}": react ${who}:${an} removed`); delete d.react[who]; } else d.react[who] = k; }
   }
   cine.shots = cine.shots.filter((s) => s && SHOTS.includes(s.type) && ((s.line == null && Number.isFinite(s.at)) || (Number.isInteger(s.line) && s.line >= 0 && s.line < cine.dialogue.length)));
   { // inserts: the subject must exist (a prop of the scene, an actor, an accessory somebody wears); otherwise the engine picks the active prop / the speaker's hand
@@ -220,7 +236,7 @@ export function cleanCine(raw) {
     if (!sfx.length) { sfx = [{ at: 0.3, name: 'whoosh' }]; fix('no sfx: a whoosh on the opening cut was added'); }
     cine.audio = { bgm, sfx };
   }
-  cine.anims = (cine.anims || []).filter((t) => cine.cast[t.char] && c.anims.includes(t.anim));
+  cine.anims = (cine.anims || []).filter((t) => cine.cast[t.char] && okAnim(t.anim)).map((t) => ({ ...t, anim: okAnim(t.anim) }));
   return { cine, fixes };
 }
 
@@ -239,8 +255,45 @@ const run = (cmd, args, { onLine } = {}) => new Promise((resolve, reject) => {
   c.on('error', reject); c.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(`${path.basename(args[0])} failed (${code}): ${out.slice(-400)}`))));
 });
 
+// ---- on-demand Mixamo clips ---------------------------------------------------------------------------------------------------------
+// cine.extraAnims that are not yet in animations/anim_<name>.glb are fetched (mixamo-fetch.mjs --no-login: reuses the saved session, fails fast when it expired),
+// converted (ps2-ingest.mjs --only, just the new files) and cached for every later video. NEVER throws and never blocks the render: anything that fails leaves the
+// engine to play "talk" for that name. `exec` can be replaced (tests): (cmd, args, timeoutMs) -> { code, out }.
+const execTimed = (cmd, args, timeoutMs) => new Promise((resolve) => {
+  const c = spawn(cmd, args, { cwd: DEMO }); let out = '', done = false;
+  const end = (code) => { if (done) return; done = true; clearTimeout(t); resolve({ code, out }); };
+  const t = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} out += '\nTIMEOUT'; end(124); }, timeoutMs);
+  c.stdout.on('data', (d) => (out += d)); c.stderr.on('data', (d) => (out += d)); c.on('error', (e) => { out += String(e); end(127); }); c.on('close', (code) => end(code ?? 1));
+});
+let mixamoBusy = Promise.resolve();   // one Mixamo session at a time (the browser profile cannot be shared)
+export function ensureMixamoAnims(cine, log = () => {}, exec = execTimed) {
+  const job = mixamoBusy.then(async () => {
+    const want = (Array.isArray(cine?.extraAnims) ? cine.extraAnims : []).slice(0, MAX_EXTRA_ANIMS).map((e) => ({ name: animSlug(e?.name), query: String(e?.query || e?.name || '').trim() })).filter((e) => e.name && e.query);
+    const missing = want.filter((e) => !fs.existsSync(path.join(ANIM_DIR, `anim_${e.name}.glb`)));
+    const res = { wanted: want.map((e) => e.name), missing: missing.map((e) => e.name), fetched: [], failed: [] };
+    if (!missing.length) return res;
+    const names = missing.map((e) => e.name);
+    log(`Fetching Mixamo animations: ${names.join(', ')}...`);
+    const r = await exec('node', ['mixamo-fetch.mjs', '--no-login', ...missing.flatMap((e) => ['--query', `${e.name}:${e.query}`])], 60000 * missing.length);
+    if (/MIXAMO_LOGIN_REQUIRED/.test(r.out) || r.code === 3) log('Mixamo login needed — run "node mixamo-fetch.mjs --only gestures" once; falling back to "talk"');
+    else if (r.code === 124) log(`Mixamo timed out for ${names.join(', ')}; falling back to "talk"`);
+    const fresh = names.filter((n) => fs.existsSync(path.join(INBOX_DIR, `anim_${n}.fbx`)) || fs.existsSync(path.join(INBOX_DIR, `anim_${n}.glb`)));
+    if (fresh.length) {
+      const g = await exec('node', ['ps2-ingest.mjs', '--only', fresh.map((n) => `anim_${n}`).join(',')], 120000);
+      if (g.code !== 0) log(`Ingest failed for ${fresh.join(', ')} (${String(g.out).trim().split('\n').pop().slice(0, 100)}); falling back to "talk"`);
+    }
+    for (const n of names) (fs.existsSync(path.join(ANIM_DIR, `anim_${n}.glb`)) ? res.fetched : res.failed).push(n);
+    if (res.fetched.length) log(`Mixamo animations ready (cached for future videos): ${res.fetched.join(', ')}`);
+    if (res.failed.length && !/MIXAMO_LOGIN_REQUIRED/.test(r.out) && r.code !== 3 && r.code !== 124) log(`Mixamo has no clip for ${res.failed.join(', ')} (or the download failed); falling back to "talk"`);
+    return res;
+  }).catch((e) => { log('Mixamo fetch skipped: ' + e.message + '; falling back to "talk"'); return { wanted: [], missing: [], fetched: [], failed: [] }; });
+  mixamoBusy = job.then(() => {}, () => {});
+  return job;
+}
+
 // Free preview: estimated timing (voice-cine --dry makes no API call) + stills of the shots. No ElevenLabs credits.
-export async function ps2Preview(slug, p) {
+export async function ps2Preview(slug, p, log = () => {}) {
+  await ensureMixamoAnims(cleanCine(p.cine).cine, log);   // new gestures are fetched before the stills (free: no ElevenLabs)
   const f = writeCineFiles(slug, p), dir = path.join(PROJECTS, slug, 'preview'); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
   await run('node', ['voice-cine.mjs', f.scene, '--story', f.story, '--dry']);
   const secs = JSON.parse(fs.readFileSync(path.join(DEMO, f.story), 'utf8')).beats[0].seconds;
@@ -256,6 +309,7 @@ export async function ps2Preview(slug, p) {
 
 // Final video: one ElevenLabs voice per character (mandatory: no key / API error aborts, never a silent video), then the render.
 export async function ps2Render(slug, p, log = () => {}) {
+  await ensureMixamoAnims(cleanCine(p.cine).cine, log);   // pre-check: whatever is missing is fetched now; failures just mean "talk"
   const f = writeCineFiles(slug, p);
   // the voice is mandatory: if voice-cine fails (no key, a character without a voice, API error) we ABORT with the error instead of rendering a silent video
   try { await run('node', ['voice-cine.mjs', f.scene, '--story', f.story], { onLine: (l) => /^line |voice\.wav|\[voice\]/.test(l) && log('Voice · ' + l.slice(0, 110)) }); }

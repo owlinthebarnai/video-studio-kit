@@ -33,17 +33,27 @@ export class CharacterAnimator {
     this.THREE = THREE; this.ch = ch; this.cues = []
     this.seed = hash01(ch.id)   // per-character phase: two actors never breathe or sway in sync
     this.mixer = new THREE.AnimationMixer(ch.root)
-    this.actions = {}; this.procs = ch.proc || {}
+    this.actions = {}; this.procs = ch.proc || {}; this.dyn = ch.dyn || {}
     // several logical names often share one clip (talk/angry/point all stand on the idle clip): they must share ONE action,
     // because mixer.clipAction(clip) returns the same object and its weight is the sum of the names that use it
     const byClip = new Map()
     for (const [name, src] of Object.entries(ch.logical)) {
       let e = byClip.get(src)
       if (!e) {
-        const loop = !(name === 'fall' || ONESHOT.has(name) || NONLOOP.test(src.name))
-        // standing clips must not move the pelvis (Mixamo clips crouch or travel): drop the Hips position track so the feet stay on y = 0.
-        // Only a one-shot fall keeps it, because lying down needs the pelvis to drop.
-        const clip = loop ? new THREE.AnimationClip(src.name, src.duration, src.tracks.filter((t) => !(t.name.endsWith('.position') && roleOf(t.name.slice(0, t.name.lastIndexOf('.')))?.role === 'hips'))) : src
+        const dyn = this.dyn[name]   // on-demand Mixamo clip (cine.extraAnims / anim_<name>.glb): a one-shot that holds its last pose unless the scene says loop: true
+        const loop = dyn ? dyn.loop === true : !(name === 'fall' || ONESHOT.has(name) || NONLOOP.test(src.name))
+        // No clip but `fall` may move the pelvis: a downloaded Mixamo clip must never fly the actor out of frame or sink him under the floor. Drop the Hips position track so the
+        // feet stay on y = 0; a jump / crouch / bow keeps only the vertical, with x and z locked to frame 0 and y clamped to a sane band around its first value.
+        const isHipsPos = (t) => t.name.endsWith('.position') && roleOf(t.name.slice(0, t.name.lastIndexOf('.')))?.role === 'hips'
+        const keepY = /jump|crouch|squat|kneel|duck|bow|sit|salto|agach/i.test(`${name} ${src.name}`)
+        const lock = (t) => {
+          if (!keepY || t.values.length < 3) return null
+          const v = Float32Array.from(t.values), x0 = v[0], y0 = v[1], z0 = v[2], lo = y0 >= 0 ? y0 * 0.45 : y0 * 1.35, hi = y0 >= 0 ? y0 * 1.35 : y0 * 0.45
+          for (let i = 0; i < v.length; i += 3) { v[i] = x0; v[i + 2] = z0; v[i + 1] = clamp(v[i + 1], lo, hi) }
+          return new THREE.VectorKeyframeTrack(t.name, t.times, v)
+        }
+        const clip = name === 'fall' || (!dyn && !loop && NONLOOP.test(src.name) && /fall|death/i.test(src.name)) ? src
+          : new THREE.AnimationClip(src.name, src.duration, src.tracks.flatMap((t) => (isHipsPos(t) ? [lock(t)].filter(Boolean) : [t])))
         const act = this.mixer.clipAction(clip); act.enabled = true; act.setEffectiveWeight(0)
         if (!loop) { act.setLoop(THREE.LoopOnce, 1); act.clampWhenFinished = true }   // time is set by hand, but this keeps the last pose if the mixer ever advances it
         act.play(); e = { act, dur: Math.max(0.001, clip.duration), loop }; byClip.set(src, e)
@@ -159,7 +169,7 @@ export class CharacterAnimator {
       const key = this.actions[anim] || this.actions.idle || null
       if (key) { aw.set(key, (aw.get(key) || 0) + wt); if (!al.has(key) || wt > 0.5) al.set(key, local) }
       const p = this.procs[anim]; if (p) pw[p] = (pw[p] || 0) + wt
-      if (GESTURES.has(anim) && this.actions[anim] && this.actions[anim] !== this.actions.talk && this.actions[anim] !== this.actions.idle) gw += wt
+      if ((GESTURES.has(anim) || this.dyn[anim]) && this.actions[anim] && this.actions[anim] !== this.actions.talk && this.actions[anim] !== this.actions.idle) gw += wt
     }
     // chained crossfade: the newest cue takes its share of what is left, the older ones keep the rest
     let rem = 1

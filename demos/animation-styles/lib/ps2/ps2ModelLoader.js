@@ -440,7 +440,18 @@ const pickClip = (pools, names) => {
   return null
 }
 
-export async function loadCharacter(THREE, id, registry, cast = {}) {
+// Animation names a scene uses that no registry / gesture entry knows (cine.extraAnims, or any custom name in dialogue[].anim / react / anims / then): each one is looked up as
+// animations/anim_<slug>.glb (downloaded on demand by mixamo-fetch.mjs --query). Missing file (404) -> the name plays "talk", the render never breaks.
+export const animSlug = (n) => String(n).toLowerCase().replace(/^anim_/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40)
+export function dynamicAnimNames(script, registry) {
+  const known = new Set([...Object.keys(registry.animMap || {}), ...Object.keys(GESTURE_MAP), 'idle', 'talk', 'walk', 'fall', 'angry', 'shock', 'wave'])
+  const out = new Map(); for (const e of script.extraAnims || []) if (e?.name) out.set(animSlug(e.name), { loop: e.loop === true })
+  const use = (n) => { const k = n && animSlug(n); if (k && !known.has(n) && !known.has(k) && !out.has(k)) out.set(k, { loop: false }) }
+  for (const d of script.dialogue || []) { use(d.anim); use(d.then?.anim); for (const a of Object.values(d.react || {})) use(a) }
+  for (const a of script.anims || []) use(a.anim)
+  return [...out].map(([name, o]) => ({ name, ...o }))
+}
+export async function loadCharacter(THREE, id, registry, cast = {}, opts = {}) {
   const def = resolveCharacter(registry, id, cast)
   const height = def.targetHeight || registry.defaults?.targetHeight || 1.75
   const outfit = def.outfit || {}
@@ -495,7 +506,15 @@ export async function loadCharacter(THREE, id, registry, cast = {}) {
     } catch (e) { console.warn(`[ps2] ${id}: bad animation file ${file}: ${e.message}`) }
   }
   const shared = await sharedClips(THREE, registry)
-  const spec = merge({}, registry.animMap, GESTURE_MAP, Object.fromEntries(Object.entries(def.animations || {}).map(([k, v]) => [k, v === null ? null : (isObj(v) ? v : { clip: v })])))
+  const dyn = {}, dynSpec = {}
+  for (const e of opts.dynAnims || []) {   // on-demand Mixamo clips: animations/anim_<name>.glb, retargeted like any shared clip; absent -> 'talk'
+    const k = animSlug(e.name); if (!k) continue
+    dynSpec[k] = { clip: [`anim_${k}`], fallback: 'talk' }   // every requested name resolves: its clip, else 'talk'
+    let g = null; try { g = await loadGLB(THREE, `assets/models/ps2/animations/anim_${k}.glb`) } catch (err) { console.warn(`[ps2] bad animation anim_${k}.glb: ${err.message}`) }
+    if (g?.animations?.[0]) { const c = g.animations[0].clone(); c.name = `anim_${k}`; shared[c.name] = c; dyn[k] = { loop: e.loop === true }; if (!dyn[e.name]) dyn[e.name] = dyn[k] }
+    else console.warn(`[ps2] ${id}: animation "${k}" not downloaded (animations/anim_${k}.glb): playing "talk"`)
+  }
+  const spec = merge({}, registry.animMap, GESTURE_MAP, dynSpec, Object.fromEntries(Object.entries(def.animations || {}).map(([k, v]) => [k, v === null ? null : (isObj(v) ? v : { clip: v })])))
   const logical = {}, proc = {}, lacking = []
   for (const [name, s0] of Object.entries(spec)) {
     if (!s0) continue
@@ -505,14 +524,14 @@ export async function loadCharacter(THREE, id, registry, cast = {}) {
     if (hit && s.proc && (usedBase || s.always)) proc[name] = s.proc
     if (!hit && s.proc) proc[name] = s.proc
     if (hit) logical[name] = own[hit.name] === hit || hit.userData?.retargeted ? hit : retargetClip(THREE, hit, root)
-    else if (s.fallback && logical[s.fallback]) logical[name] = logical[s.fallback]   // gesture clip not downloaded: play 'talk' instead
+    else if (s.fallback && logical[s.fallback]) { logical[name] = logical[s.fallback]; if (proc[s.fallback]) proc[name] = proc[s.fallback] }   // gesture clip not downloaded: play 'talk' (clip + its procedural layer) instead
     else if (!s.proc) lacking.push(name)
   }
   if (lacking.length && !fallback) console.warn(`[ps2] ${id}: no clip for ${lacking.join(', ')} (idle + procedural motion stands in). Clips found: ${[...Object.keys(own), ...Object.keys(shared)].slice(0, 12).join(', ') || '(none)'}…`)
 
   console.log(`[ps2] ${id}: logical ${Object.entries(logical).map(([k, c]) => `${k}=${c.name}(${c.tracks.length}tr)`).join(' ')} | proc ${Object.entries(proc).map(([k, v]) => `${k}:${v}`).join(' ')} | maps ${[...new Set(mats.map((m) => m.map?.uuid?.slice(0, 4)))].join(',')}`)
   const bones = findBones(root)
-  const ch = { id, def, root, clips: { ...shared, ...own }, logical, proc, fallback, height, bones, attached: [], ...tintApi(THREE, mats, def.skinMaterials || ['skin'], zt, mz) }
+  const ch = { id, def, root, dyn, clips: { ...shared, ...own }, logical, proc, fallback, height, bones, attached: [], ...tintApi(THREE, mats, def.skinMaterials || ['skin'], zt, mz) }
   ch.anchors = measure(THREE, root, def.eyeLine)
   // the camera framing assumes a ~0.25 m realistic head; stylised rigs with big heads need the camera pulled back (and aimed at the head, not the hair)
   ch.camScale = Math.max(1, ch.anchors.headH / 0.4); ch.headY = ch.anchors.top.y - ch.anchors.headH / 2

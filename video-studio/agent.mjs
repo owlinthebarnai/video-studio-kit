@@ -19,7 +19,7 @@ const pfile = (slug) => path.join(PROJECTS, slug, 'project.json');
 export const load = (slug) => JSON.parse(fs.readFileSync(pfile(slug), 'utf8'));
 export const save = (p) => { fs.mkdirSync(path.join(PROJECTS, p.slug), { recursive: true }); const f = pfile(p.slug), t = f + '.tmp'; p.updatedAt = now(); fs.writeFileSync(t, JSON.stringify(p, null, 2)); fs.renameSync(t, f); return p; };
 const update = (slug, fn) => { const p = load(slug); fn(p); return save(p); };
-const logTo = (slug, text) => update(slug, (p) => { p.log.push({ at: now(), text }); if (p.log.length > 400) p.log.splice(0, p.log.length - 400); });
+export const logTo = (slug, text) => update(slug, (p) => { p.log.push({ at: now(), text }); if (p.log.length > 400) p.log.splice(0, p.log.length - 400); });
 
 // Visual references: images attached to a project, kept in projects/<slug>/refs/ and listed in project.json as "refs".
 export const REF_CATEGORIES = { personaje: 'Character', escenario: 'Location', estilo: 'Visual style', otra: 'Other' };

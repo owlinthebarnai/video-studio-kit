@@ -14,7 +14,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ps2Catalog, ps2Preview, cleanCine } from './tools/ps2cine.mjs';
-import { writeScript, buildProject, stopBuild, estimate, makeClips, LONG_EXCLUDED, prepRef, addRef, deleteRef } from './agent.mjs';
+import { writeScript, buildProject, stopBuild, logTo, estimate, makeClips, LONG_EXCLUDED, prepRef, addRef, deleteRef } from './agent.mjs';
 import { listVoices, speak as speakEL } from './tools/elevenlabs.mjs';
 const view = (p) => ({ ...p, estimate: estimate(p) }); // project + approximate build time (never saved)
 const MANUAL = process.env.VS_MANUAL === '1'; // 1 = an interactive Claude session builds (vs.mjs wait)
@@ -123,7 +123,7 @@ async function handle(req, res) {
     }
     if (action === '/ps2preview' && req.method === 'POST') { // free stills of the shots with estimated timing: no ElevenLabs, no voice
       if (!cur.cine) return json(res, 400, { error: 'This project has no PS2 cinematic yet' });
-      try { return json(res, 200, await ps2Preview(slug, cur)); } catch (e) { return json(res, 500, { error: e.message }); }
+      try { return json(res, 200, await ps2Preview(slug, cur, (t) => logTo(slug, t))); } catch (e) { return json(res, 500, { error: e.message }); }
     }
     if (action === '/stop' && req.method === 'POST') { stopBuild(slug); return json(res, 200, view(load(slug)));
     }
