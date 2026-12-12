@@ -11,6 +11,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ps2Catalog, ps2Preview, cleanCine } from './tools/ps2cine.mjs';
@@ -35,6 +36,9 @@ function publishFinal(p) {
   fs.mkdirSync(OUTPUTS, { recursive: true });
   const name = `${String(p.title || p.slug).replace(/[\/:*?"<>|]+/g, '').trim() || p.slug}.mp4`, dst = path.join(OUTPUTS, name);
   if (!fs.existsSync(dst) || fs.statSync(dst).mtimeMs < fs.statSync(src).mtimeMs) fs.copyFileSync(src, dst);
+  // optional second copy: VS_EXPORT_DIR=/some/folder (e.g. ~/Desktop/nadjir/video-studio) gets every finished video too
+  const ex = process.env.VS_EXPORT_DIR && process.env.VS_EXPORT_DIR.replace(/^~(?=$|\/)/, os.homedir());
+  if (ex) { try { fs.mkdirSync(ex, { recursive: true }); const d2 = path.join(ex, name); if (!fs.existsSync(d2) || fs.statSync(d2).mtimeMs < fs.statSync(src).mtimeMs) fs.copyFileSync(src, d2); } catch (e) { console.error('VS_EXPORT_DIR copy failed: ' + e.message); } }
   return dst;
 }
 const blank = (slug) => ({ slug, title: slug, idea: '', format: '9:16', voice: { engine: 'kokoro', voice: 'none', on: false }, music: 'auto', status: 'draft', scenes: [], notes: [], log: [], final: null, createdAt: now() });
