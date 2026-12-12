@@ -302,19 +302,39 @@ function mouthTexture(THREE, level) {
 }
 function buildMouth(THREE, ch, def, root) {
   const head = ch.bones.head; if (!head || ch.bones.jaw) return null
-  const a = ch.anchors, tune = def.mouth || {}, w = (tune.w ?? 0.27) * a.headW, h = w * 0.5
-  const origin = a.mouth.clone().add(new THREE.Vector3(tune.dx || 0, tune.dy || 0, 0)), rc = new THREE.Raycaster(), meshes = []
+  const a = ch.anchors, tune = def.mouth || {}, w = (tune.w ?? 0.33) * a.headW, h = w * 0.5
+  const rc = new THREE.Raycaster(), meshes = []
+  // a.mouth was measured in the bind pose; the idle clip turns / shifts the head a little. Remember the head's bind position and orientation, and carry the mouth point and the
+  // facing axis through the head's change of pose inside withIdlePose, so the rays start in front of the REAL mouth and shoot along the REAL face axis.
+  head.updateWorldMatrix(true, false)
+  const M0 = head.matrixWorld.clone()   // full matrix (the Mixamo hierarchy carries scale: positions and axes must go through the matrix, not a bare quaternion)
   root.traverse((o) => { if (o.isMesh) meshes.push(o) })
   const cast = (o, d) => { rc.set(o, d); rc.far = 0.6; const hit = rc.intersectObjects(meshes, false)[0]; return hit ? hit.point.clone() : null }
   return withIdlePose(THREE, root, ch.logical.idle, () => {
     root.updateMatrixWorld(true)
-    const F = new THREE.Vector3(0, 0, 1), back = F.clone().negate(), up = new THREE.Vector3(0, 1, 0)
+    head.updateWorldMatrix(true, false)
+    const D = head.matrixWorld.clone().multiply(M0.clone().invert())   // bind pose -> idle pose of the head
+    // a.mouth is a proportional estimate that already sits on the face height, so it must follow the head's TRANSLATION between the bind and idle poses (that is the sideways
+    // shift a straight rig shows), not be swung by its rotation about the neck pivot (that lifted it onto the nose). Only the ray direction takes the head's rotation.
+    let origin = a.mouth.clone().add(new THREE.Vector3(tune.dx || 0, tune.dy || 0, 0)).add(new THREE.Vector3().setFromMatrixPosition(head.matrixWorld).sub(new THREE.Vector3().setFromMatrixPosition(M0)))
+    const F = new THREE.Vector3(0, 0, 1).transformDirection(D), back = F.clone().negate(), up = new THREE.Vector3(0, 1, 0).transformDirection(D)
+    // Measure the real face in this pose instead of trusting the proportional estimate: shoot a small grid of rays along the face axis around the estimated mouth, take the most
+    // protruding point (the nose tip: it fixes the face's midline AND height whatever the head's tilt or shift), and put the mouth a fixed distance below it along the head's up axis.
+    {
+      const side0 = new THREE.Vector3().crossVectors(up, F).normalize(), sc = a.headW / 0.184; let tip = null, bestD = Infinity
+      for (let iy = 0; iy <= 12; iy++) for (let ix = -4; ix <= 4; ix++) {
+        const o = origin.clone().addScaledVector(side0, ix * 0.0075 * sc).addScaledVector(up, (0.075 - iy * 0.0095) * sc).addScaledVector(F, 0.3)
+        const h = cast(o, back); if (!h) continue
+        const d = h.clone().sub(o).dot(back); if (d < bestD) { bestD = d; tip = h }
+      }
+      if (tip) origin = tip.clone().addScaledVector(up, -(tune.below ?? 0.040) * sc).addScaledVector(side0, (tune.dx || 0)).addScaledVector(up, tune.dy || 0)
+    }
     const o0 = origin.clone().addScaledVector(F, 0.3), p0 = cast(o0, back)
     if (!p0) { console.warn(`[ps2] ${ch.id}: no face surface found for the mouth decal`); return null }
-    const e = 0.012, pr = cast(o0.clone().addScaledVector(new THREE.Vector3(1, 0, 0), e), back), pu = cast(o0.clone().addScaledVector(up, e), back)
+    const side = new THREE.Vector3().crossVectors(up, F).normalize(), e = 0.012, pr = cast(o0.clone().addScaledVector(side, e), back), pu = cast(o0.clone().addScaledVector(up, e), back)
     const n = pr && pu ? new THREE.Vector3().crossVectors(pu.clone().sub(p0), pr.clone().sub(p0)).normalize() : F.clone()
     if (n.dot(F) < 0) n.negate()
-    const tx = new THREE.Vector3().crossVectors(up, n).normalize(), ty = new THREE.Vector3().crossVectors(n, tx).normalize()   // tangent frame on the face
+    const tx = new THREE.Vector3().crossVectors(up, n).normalize(), ty = new THREE.Vector3().crossVectors(n, tx).normalize()   // tangent frame on the face (tx = character left, +x when the head is straight)   // tangent frame on the face
     const geo = new THREE.PlaneGeometry(w, h, 8, 4), pos = geo.attributes.position
     head.updateWorldMatrix(true, false)
     for (let i = 0; i < pos.count; i++) {   // shrink-wrap every vertex onto the skin, then into the head bone's space
