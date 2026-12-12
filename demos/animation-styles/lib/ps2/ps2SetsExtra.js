@@ -61,6 +61,30 @@ function bar(THREE) {
   return box3(g, [-4.4, 0.2, -2.8], [4.4, 3.0, 6.5])
 }
 
+// pixelated detail for the street kiosk (nearest-filtered canvases, so it reads as PS2 texture and not as a flat yellow/red block)
+function kiosk(K, cx, cz) {
+  const { THREE, box } = K, r = rng(77), tex = (w, h, draw) => { const c = canvas(w, h), x = c.getContext('2d'); draw(x, w, h); return new THREE.MeshBasicMaterial({ map: pixelTexture(THREE, c) }) }
+  const cols = ['#e83a3a', '#3a8ae8', '#f2d030', '#3ac85a', '#f08a2a', '#c04ae0', '#f4f4f4']
+  // window: warm backlight, three shelves of products (cans, boxes, magazines) and price tags
+  const win = tex(40, 32, (x, w, h) => {
+    x.fillStyle = '#ffd882'; x.fillRect(0, 0, w, h)
+    for (let row = 0; row < 3; row++) {
+      const y = 3 + row * 10; x.fillStyle = '#6a4a2a'; x.fillRect(0, y + 7, w, 2)
+      for (let px = 1; px < w - 3; px += 4 + ((r() * 3) | 0)) { const ph = 3 + ((r() * 4) | 0); x.fillStyle = cols[(r() * cols.length) | 0]; x.fillRect(px, y + 7 - ph, 3, ph); x.fillStyle = 'rgba(255,255,255,0.45)'; x.fillRect(px, y + 7 - ph, 1, ph) }
+    }
+    x.fillStyle = '#d82020'; x.fillRect(w - 9, h - 6, 8, 5); x.fillStyle = '#fff'; x.fillRect(w - 8, h - 4, 6, 1)
+  })
+  const sign = tex(64, 14, (x, w, h) => {
+    x.fillStyle = '#d82a2a'; x.fillRect(0, 0, w, h); x.fillStyle = '#fff2c0'; x.fillRect(0, 0, w, 1); x.fillRect(0, h - 1, w, 1)
+    x.fillStyle = '#fff6d8'; x.font = 'bold 10px monospace'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('KIOSCO 24H', w / 2, h / 2 + 1)
+  })
+  const stripes = tex(16, 4, (x, w, h) => { for (let i = 0; i < 8; i++) { x.fillStyle = i % 2 ? '#f4f0e4' : '#d03030'; x.fillRect(i * 2, 0, 2, h) } })
+  box(1.6, 1.3, 0.06, win, cx, 1.35, cz); box(1.9, 0.44, 0.1, sign, cx, 2.38, cz + 0.03)
+  const aw = box(1.95, 0.05, 0.5, stripes, cx, 2.05, cz + 0.22); aw.rotation.x = 0.35
+  box(1.7, 0.1, 0.42, K.mat('wood', 0x6a4a2a, 1, 64), cx, 0.8, cz + 0.28); box(1.7, 0.7, 0.4, K.flat(0x3a2a1c), cx, 0.4, cz + 0.28)
+  for (let i = 0; i < 7; i++) box(0.12, 0.12 + (i % 3) * 0.05, 0.1, K.flat(+('0x' + cols[i % cols.length].slice(1))), cx - 0.65 + i * 0.2, 0.92 + (i % 3) * 0.025, cz + 0.3)   // snacks on the counter
+}
+
 // ---- street: night street. A pavement strip (z -2.2..1.6) with a shopfront wall behind it, road in front (z > 1.6), lamps, a parked car -----
 function street(THREE) {
   const K = kit(THREE), { g, mat, flat, glow, box, cyl, sph } = K, r = rng(33)
@@ -71,8 +95,8 @@ function street(THREE) {
   const cols = [0x6a4a3a, 0x4a5a6a, 0x7a6a50, 0x5a4a5a, 0x4a6a5a, 0x6a5a4a]
   for (let i = 0; i < 7; i++) { const w = 4.4, x = -13.2 + i * 4.4, h = 5 + (i % 3) * 1.6; const m = K.facade(cols[i % 6], 100 + i, 4, 8, 0.5); box(w, h, 1.0, m, x, h / 2, -3.0, true) }
   for (let i = 0; i < 9; i++) { const h = 9 + r() * 8; box(3.6, h, 2, K.facade(0x30384a, 200 + i, 4, 12, 0.4), -16 + i * 4.2, h / 2, -9 - r() * 4) }
-  box(3.4, 2.4, 0.1, mat('metal', 0x7a7e88, 2), -4.4, 1.2, -2.45); box(1.3, 2.2, 0.1, flat(0x2a2018), 0.6, 1.1, -2.45); box(1.6, 1.3, 0.06, glow(0xffd070), 3.6, 1.35, -2.45)   // shutter, door, lit shop window
-  box(1.8, 0.4, 0.1, glow(0xff3030), 3.6, 2.35, -2.42)                                                  // shop sign
+  box(3.4, 2.4, 0.1, mat('metal', 0x7a7e88, 2), -4.4, 1.2, -2.45); box(1.3, 2.2, 0.1, flat(0x2a2018), 0.6, 1.1, -2.45)   // shutter, door
+  kiosk(K, 3.6, -2.45)   // lit kiosk: shelves of pixelated products, a lettered sign, a striped awning and a counter
   K.light(0xffd070, 1.2, 7, [3.6, 1.8, -1.2])
   // streetlamps
   for (const x of [-5.2, 0.4, 6]) { cyl(0.05, 0.07, 4.2, flat(0x24262c), x, 2.1, 1.3, 6); box(0.7, 0.07, 0.07, flat(0x24262c), x + 0.3, 4.2, 1.3); sph(0.17, glow(0xffe2a0), x + 0.6, 4.1, 1.3); K.light(0xffd890, 2.0, 11, [x + 0.6, 3.9, 1.5]) }

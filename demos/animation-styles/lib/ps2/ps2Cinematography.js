@@ -84,6 +84,15 @@ export class Cinematography {
   _aimSign(id, f) { const a = this._aim(id, f, 0.5), r = new this.THREE.Vector3(f.z, 0, -f.x); return Math.sign(a.dot(r)) || 1 }   // which side of the actor the other people are on
   _dir(id) { const o = this.w.chars[id]?.root; return o ? new this.THREE.Vector3(0, 0, 1).applyQuaternion(o.getWorldQuaternion(new this.THREE.Quaternion())) : new this.THREE.Vector3(0, 0, 1) }
 
+  // camera offset direction (unit, horizontal) for a face shot: straight in front of the actor, or, when the set declares a `backdrop` (the lit side of the
+  // stage, e.g. the shopfronts of a street), swung up to 50 degrees round so the background behind the actor is that lit side and not empty dark space
+  _camDir(f, side = 0) {
+    const V = (x, y, z) => new this.THREE.Vector3(x, y, z), B = this.w.backdrop
+    if (!B) return null
+    const tf = Math.atan2(f.x, f.z), tt = Math.atan2(-B[0], -B[2]); let d = (tt - tf) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2
+    const lim = 50 * Math.PI / 180, a = tf + Math.max(-lim, Math.min(lim, d)) + side * 0.1
+    return V(Math.sin(a), 0, Math.cos(a))
+  }
   closeUp(id, o = {}) { return { type: 'closeUp', id, fov: o.fov || 30, dist: o.dist || 1.7, side: o.side ?? 0.25, drift: o.drift ?? 0.05 } }
   overShoulder(speaker, listener, o = {}) { return { type: 'overShoulder', speaker, listener, fov: o.fov || 32, back: o.back || 1.15, side: o.side ?? 0.45, up: o.up ?? 0.28, dist: o.dist || 2.7, angle: o.angle ?? 13, rise: o.rise ?? 0.42 } }
   wide(o = {}) { return { type: 'wide', fov: o.fov || 44, pos: o.pos, target: o.target } }
@@ -98,11 +107,15 @@ export class Cinematography {
       const p = this._pos(s.id), h = this._h(s.id), f = this._dir(s.id), r = V(f.z, 0, -f.x)    // r = character's right-ish
       const cs = this._k(s.id), d = Math.max((s.dist - k * s.drift * 2) * this._dd(s.id), this._minD(s.id, s.fov)), ly = this._hy(s.id) - 0.02 - this._air(s.id)
       if (this._stylised(s.id)) return { pos: p.clone().addScaledVector(this._aim(s.id, f), d).setY(this._hy(s.id)), look: p.clone().setY(ly), fov: s.fov }
+      const cd = this._camDir(f, s.side)
+      if (cd) return { pos: p.clone().addScaledVector(cd, d).setY(this._hy(s.id)), look: p.clone().setY(ly), fov: s.fov }   // eye level (never below the face), lit backdrop behind the actor
       return { pos: p.clone().addScaledVector(f, d).addScaledVector(r, s.side * cs).setY(this._hy(s.id)), look: p.clone().setY(ly), fov: s.fov }
     }
     if (s.type === 'slowZoom') {
       const p = this._pos(s.id), f = this._dir(s.id), r = V(f.z, 0, -f.x), cs = this._k(s.id), d = Math.max(lerp(s.from, s.to, ease(k)) * this._dd(s.id), this._minD(s.id, s.fov)), ly = this._hy(s.id) - 0.02 - this._air(s.id)
       if (this._stylised(s.id)) return { pos: p.clone().addScaledVector(this._aim(s.id, f, 0.4), d).setY(this._hy(s.id)), look: p.clone().setY(ly), fov: s.fov, roll: s.roll * (k - 0.5) }
+      const cd = this._camDir(f, 0.3)
+      if (cd) return { pos: p.clone().addScaledVector(cd, d).setY(this._hy(s.id)), look: p.clone().setY(ly), fov: s.fov, roll: s.roll * (k - 0.5) }
       return { pos: p.clone().addScaledVector(f, d).addScaledVector(r, 0.12 * cs).setY(this._hy(s.id)), look: p.clone().setY(ly), fov: s.fov, roll: s.roll * (k - 0.5) }
     }
     if (s.type === 'overShoulder') {
@@ -146,7 +159,18 @@ export class Cinematography {
     const asp = this.w.aspect || 0.5625, hf = Math.tan((s.fov * Math.PI) / 360) * asp, room = this.w.bounds ? Math.max(2, this.w.bounds.max[2] - c.z - 0.2) : 16
     let back = Math.max(this.w.wideZ || 7.4, (spread + 1.1) / hf), fov = s.fov
     if (back > room) { back = room; fov = Math.min(72, (2 * Math.atan(((spread + 1.1) / back) / asp) * 180) / Math.PI) }   // no room behind the camera (walls): open the lens instead
-    const pos = s.pos ? V(...s.pos) : V(c.x + lerp(-0.6, 0.6, k), (this.w.wideY || 1.9) + Math.max(0, back - (this.w.wideZ || 7.4)) * 0.1, c.z + back)
+    // three-quarter view: the camera stands s.angle degrees (default: the set's wideAngle, else 30) off the front axis, on the side with more room, so rows of
+    // buildings and lamps recede in perspective instead of lying flat; if the bounds would move it, the angle is reduced until it fits. It also pushes in slowly.
+    const y = (this.w.wideY || 1.9) + Math.max(0, back - (this.w.wideZ || 7.4)) * 0.1, bd = this.w.bounds, drift = lerp(-0.3, 0.3, k), dist = back - k * 0.35
+    let pos
+    if (s.pos) pos = V(...s.pos)
+    else {
+      const sg = bd && c.x - bd.min[0] > bd.max[0] - c.x ? -1 : 1, a0 = s.angle ?? this.w.wideAngle ?? 30
+      for (const deg of [a0, a0 * 0.6, a0 * 0.3, 0]) {
+        const a = (deg * Math.PI) / 180 * sg, q = V(c.x + Math.sin(a) * dist + drift * Math.cos(a), y, c.z + Math.cos(a) * dist - drift * Math.sin(a) * sg)
+        pos = q; if (!bd || this._clamp(q.clone()).distanceTo(q) < 0.05) break
+      }
+    }
     return { pos, look: s.target ? V(...s.target) : c.clone().setY(1.1), fov: Math.max(s.fov, fov) }
   }
 
@@ -194,7 +218,12 @@ export class Cinematography {
   }
 
   apply(camera, s, u, dur) {
-    const r = this._avoid(this.solve(s, u, dur))
+    const r0 = this.solve(s, u, dur), ph = (s.type.length * 1.7 + (s.id ? String(s.id).length : 0)) * 1.3
+    // handheld-like micro movement (pure function of the time into the shot): a slow float of the camera and of its aim, so nothing looks like a still photo
+    const amp = { wide: 0.035, closeUp: 0.012, slowZoom: 0.008, overShoulder: 0.014, insert: 0.004 }[s.type] ?? 0.01
+    r0.pos.x += amp * (Math.sin(u * 1.3 + ph) + 0.5 * Math.sin(u * 2.9 + ph * 2)); r0.pos.y += amp * 0.6 * Math.sin(u * 1.7 + ph * 3); r0.pos.z += amp * 0.8 * Math.sin(u * 1.1 + ph * 1.5)
+    r0.look.x += amp * 0.5 * Math.sin(u * 1.9 + ph * 2.5); r0.look.y += amp * 0.4 * Math.sin(u * 1.5 + ph)
+    const r = this._avoid(r0)
     camera.position.copy(r.pos); camera.fov = r.fov; camera.updateProjectionMatrix()
     camera.up.set(0, 1, 0); camera.lookAt(r.look)
     if (r.roll) camera.rotateZ(r.roll)

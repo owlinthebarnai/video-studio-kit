@@ -63,7 +63,7 @@ export class Subtitles {
       }
       size = Math.round(size * 0.93)
     }
-    const lh = Math.round(size * 1.12), bottom = Math.round(H * 0.76), ow = Math.max(4, Math.round(size * 0.17)), sh = Math.max(3, Math.round(size * 0.07))
+    const lh = Math.round(size * 1.12), bottom = Math.round(H * 0.8), ow = Math.max(4, Math.round(size * 0.17)), sh = Math.max(3, Math.round(size * 0.07))
     lines.forEach((s, i) => {
       const y = bottom - (lines.length - 1 - i) * lh
       ctx.lineWidth = ow; ctx.strokeStyle = '#000'

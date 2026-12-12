@@ -291,6 +291,18 @@ export async function createCutscene({ renderer, W, H, scenePath, lw = 405, lh =
     }
   }
   timeline.length = 0; timeline.push(...cut)
+  // insert shots on a hand-held accessory: that actor raises the hand in front of the body, elbow bent, fingers closed, from just before the cut to just after it
+  const holds = []
+  for (const k of timeline) {
+    const sh = k.shot; if (sh.type !== 'insert') continue
+    const name = sh.item || (props[sh.id] ? null : sh.id); if (!name || LIB[name]?.kind !== 'hand') continue
+    let who = chars[sh.of] ? sh.of : null
+    const ch = chains[name]; if (ch) { who = ch[0].from; for (const p of ch) if (k.at >= p.t + p.dur) who = p.toChar }
+    who = who || Object.keys(chars).find((c) => chars[c].attached.some((a) => a.prop === name))
+    const att = chars[who]?.attached.find((a) => a.prop === name); if (!att) continue
+    holds.push({ who, a: k.at, b: k.end, side: /left/i.test(att.bone) ? 'L' : 'R' })
+  }
+  const holdOf = (id, t) => { let w = 0, side = 'R'; for (const h of holds) if (h.who === id) { const x = smooth((t - (h.a - 0.35)) / 0.3) * (1 - smooth((t - (h.b + 0.1)) / 0.3)); if (x > w) { w = x; side = h.side } } return { w, side } }
 
   const cam = new THREE.PerspectiveCamera(36, lw / lh, 0.05, 80)
   const post = new PS2Post({ lw, lh, bloom: script.bloom })
@@ -328,7 +340,8 @@ export async function createCutscene({ renderer, W, H, scenePath, lw = 405, lh =
         const c = chars[id], p = posAt(id, t); c.root.position.set(p[0], p[1], p[2])
         c.root.rotation.y = yawAt(id, t)   // breathing / weight shift live on the real bones (ps2Animator life layer), not on the whole body
         const sp = speakState(id, t), ls = listenState(id, t), gz = gazeAt(id, t)
-        animators[id].update(t, { talk: id === speaker ? e : 0, speak: sp.w, spoken: sp.n, beat: beatOf(id, t), listen: ls.w, listened: ls.n, gazeYaw: gz.yaw, gazePitch: gz.pitch })
+        const hl = holdOf(id, t)
+        animators[id].update(t, { hold: hl.w, holdSide: hl.side, talk: id === speaker ? e : 0, speak: sp.w, spoken: sp.n, beat: beatOf(id, t), listen: ls.w, listened: ls.n, gazeYaw: gz.yaw, gazePitch: gz.pitch })
       }
       for (const x of tints) { const c = chars[x.char]; if (c) c.lerpTint(x.match || null, x.from, x.to, smooth((t - x.start) / Math.max(0.01, x.end - x.start))) }
       scene.updateMatrixWorld(true); passes(t); shadows.update()                       // hand-overs follow the hands; blob shadows follow actors and props

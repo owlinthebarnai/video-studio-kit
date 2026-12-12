@@ -445,7 +445,7 @@ export async function loadCharacter(THREE, id, registry, cast = {}) {
   if (outfit.logo && bones.chest) {
     const L = typeof outfit.logo === 'string' ? { kind: outfit.logo } : outfit.logo, { tex, aspect } = logoTexture(THREE, L)
     const w = (L.size || 0.2) * (ch.anchors.bodyW / 0.4), plane = new THREE.Mesh(new THREE.PlaneGeometry(w, w / aspect), new THREE.MeshPhongMaterial({ map: tex, alphaTest: 0.5, shininess: 6, specular: 0x0c0c0c, side: THREE.DoubleSide }))
-    const at = ch.anchors.chest.clone(); at.z = ch.anchors.chestZ + 0.006; at.y += (L.dy || 0) * height; at.x += (L.dx || 0) * height
+    const at = ch.anchors.chest.clone(); at.z = ch.anchors.chestZ + 0.006; at.y += (L.dy ?? 0.07) * height; at.x += (L.dx || 0) * height
     const un = new THREE.Group(); un.add(plane)
     const bone = bones.chest; bone.updateWorldMatrix(true, false)
     const wq = new THREE.Quaternion(), ws = new THREE.Vector3(); bone.matrixWorld.decompose(new THREE.Vector3(), wq, ws)

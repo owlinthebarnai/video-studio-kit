@@ -14,7 +14,7 @@ function kit(THREE) {
   const cache = new Map()
   const mat = (c, o = {}) => {
     const k = `${c}|${o.emit || ''}|${o.alpha || ''}|${o.shine || ''}`; if (cache.has(k)) return cache.get(k)
-    const m = new THREE.MeshPhongMaterial({ color: 0xffffff, map: muddy(THREE, HEX(c), 8, o.noise ?? 26), shininess: o.shine ? 45 : 4, specular: o.shine ? 0xffeebb : 0x0c0c0c, flatShading: true })
+    const m = new THREE.MeshPhongMaterial({ color: 0xffffff, map: muddy(THREE, HEX(c), 8, o.noise ?? 26), shininess: o.shine ? (o.shine === true ? 45 : o.shine) : 4, specular: o.shine && o.shine > 8 ? 0xffeebb : 0x0c0c0c, flatShading: true })
     if (o.emit) { m.emissive = new THREE.Color(HEX(o.emit)); m.emissiveIntensity = 0.9 }
     m.userData = { ps2: true, baseColor: m.color.clone() }
     cache.set(k, m); return m
@@ -39,7 +39,8 @@ export const LIB = {
   // ---- head: origin at its anchor; +z = face front, +y = up -----------------------------------------------------------
   sunglasses: { kind: 'head', attach: { bone: 'head', anchor: 'eyes', scale: 0.8 }, build(T) {
     const k = kit(T), g = new T.Group(), blk = '#101018'
-    for (const s of [-1, 1]) { k.box(g, 0.062, 0.04, 0.012, blk, s * 0.038, 0, 0.004); k.box(g, 0.054, 0.03, 0.004, '#2a3a66', s * 0.038, 0, 0.011, null, { shine: 45 }); k.box(g, 0.012, 0.012, 0.09, blk, s * 0.074, 0.005, -0.04) }
+    for (const s of [-1, 1]) { k.box(g, 0.062, 0.04, 0.012, blk, s * 0.038, 0, 0.004); k.box(g, 0.054, 0.03, 0.004, '#141a2e', s * 0.038, 0, 0.011, null, { shine: 6 })   // matte-satin lens: it must not trigger the bloom when the head turns
+    ; k.box(g, 0.012, 0.012, 0.09, blk, s * 0.074, 0.005, -0.04) }
     k.box(g, 0.03, 0.008, 0.01, blk, 0, 0.01, 0.004); k.box(g, 0.158, 0.008, 0.012, blk, 0, 0.022, 0.004)
     return g } },
   crown: { kind: 'head', attach: { bone: 'head', anchor: 'top', off: [0, -0.03, 0] }, build(T) {
@@ -69,7 +70,7 @@ export const LIB = {
     k.cyl(g, 0.043, 0.04, 0.115, '#e0a020', 0, 0, 0, 8, null, { shine: 45 }); k.cyl(g, 0.046, 0.046, 0.026, '#fbf6e6', 0, 0.065, 0, 8)
     k.tor(g, 0.03, 0.008, '#d8d8e0', 0.055, 0, 0, null, Math.PI * 2, { shine: 45 })
     return g } },
-  phone: { kind: 'hand', attach: { bone: 'rightHand', scale: 0.75 }, build(T) {
+  phone: { kind: 'hand', attach: { bone: 'rightHand', scale: 0.75, off: [0.03, -0.075, 0], rot: [0, Math.PI / 2, 0] }, build(T) {   // lies in the palm, screen facing away from it (not beside the wrist)
     const k = kit(T), g = new T.Group()
     k.box(g, 0.07, 0.14, 0.01, '#14141a', 0, 0, 0, null, { shine: 45 }); k.box(g, 0.062, 0.122, 0.004, '#6fb8ff', 0, 0, 0.006, null, { emit: '#3a78c0', shine: 45 })
     return g } },

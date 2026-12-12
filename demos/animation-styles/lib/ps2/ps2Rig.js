@@ -19,7 +19,7 @@ const SIDELESS = [
   [/^(head)$/, 'head'], [/^(neck)\d?$/, 'neck'], [/^(jaw)$/, 'jaw'], [/^(hips?|pelvis)$/, 'hips'],
   [/^(chest|upperchest|spine2)$/, 'chest'], [/^(spine|spine1|abdomen)$/, 'spine'],
 ]
-const BAD = /(ik|ctrl|control|pole|roll|target|twist|end$|top$|index|middle|ring|pinky|thumb|finger|eye|teeth|tongue|ear|hair)/
+const BAD = /(ik|ctrl|control|pole|roll|target|twist|end$|top$|index|middle|ring|pinky|thumb|finger|eye|teeth|tongue|(^|left|right)ear|hair)/   // "ear" only as a whole bone name: a bare "ear" also matched Mixamo's "ForeArm" and hid every forearm
 
 export function roleOf(name) {
   let c = canonName(name)

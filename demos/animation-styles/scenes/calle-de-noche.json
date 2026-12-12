@@ -28,6 +28,7 @@
     { "char": "narrator", "text": "Y así, entre cubos de sangría y billetes arrugados, empezó la peor noche de Barry." }
   ],
   "actions": [
+    { "do": "moveTo", "char": "barry", "to": "paco", "at": 0.4, "dur": 2.4, "stand": 1.8, "face": "paco" },
     { "do": "lookAt", "char": "barry", "target": "colega", "line": 3, "offset": 0.1 },
     { "do": "moveTo", "char": "colega", "to": "barry", "line": 3, "offset": 0.2, "face": "barry" },
     { "do": "handPropTo", "from": "colega", "to": "paco", "prop": "billete", "line": 3, "offset": 2.8, "dur": 0.6 },

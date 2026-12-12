@@ -17,6 +17,7 @@ import { findBones, roleOf } from './ps2Rig.js'
 
 export const FADE = 0.3
 const YAW_MAX = 35 * Math.PI / 180, PITCH_MAX = 15 * Math.PI / 180
+const REST_OUT = -0.3, REST_FORE = 0.2   // arms hang ~17 deg lower than the clip's A-pose, elbows bent ~11 deg
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
 const TAU = Math.PI * 2, S = Math.sin
 const hash01 = (str) => { let h = 2166136261; for (const c of String(str)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) } return ((h >>> 0) % 100003) / 100003 }   // FNV-1a: same id, same number, always
@@ -54,6 +55,9 @@ export class CharacterAnimator {
       }
     })
     this.hasMorph = this.morphs.length > 0
+    // finger bones per side (Mixamo "HandIndex1..3", "HandThumb1..3"...), to close the hand around a held prop
+    this.fingers = { L: [], R: [] }
+    ch.root.traverse((o) => { const m = o.isBone && /(left|right)hand(index|middle|ring|pinky|thumb)([123])$/i.exec(o.name.replace(/^mixamorig\d*:?/i, '')); if (m) this.fingers[m[1][0].toUpperCase()].push({ b: o, thumb: /thumb/i.test(m[2]), j: +m[3] }) })
     this.undo = new Map()   // bone -> quaternion the mixer left there, before this frame's procedural offset
     this._q = [0, 1, 2, 3].map(() => new THREE.Quaternion()); this._e = new THREE.Euler()
     // a rig with no clips at all stands in a T-pose: measure how far the arms stick out and let 'rest' lower them
@@ -85,6 +89,8 @@ export class CharacterAnimator {
     L.setFromEuler(this._e.set(x, y, z)); L.premultiply(P.clone().invert()).multiply(P)   // P^-1 * delta * P
     b.quaternion.premultiply(L)
   }
+  // plain local rotation of any bone (fingers): undone at the next frame like rot()
+  rotBone(b, x, y, z) { if (!this.undo.has(b)) this.undo.set(b, b.quaternion.clone()); b.quaternion.multiply(this._q[3].setFromEuler(this._e.set(x, y, z))) }
   // arm helpers: forward(a) raises the arm in front of the body, out(a) to the side (left arm = +x side)
   arm(side, fwd, out, fore = 0, foreOut = 0) {
     const s = side === 'L' ? 1 : -1
@@ -99,10 +105,16 @@ export class CharacterAnimator {
     this.rot('spine', 0.014 * breath * k, 0.012 * S(t * TAU / 13 + ph) * k, 0.028 * shift * k)
     this.rot('chest', 0.012 * breath * k, 0, -0.016 * shift * k)
     this.rot('shoulderL', 0, 0, (0.018 * breath + 0.008 * sway) * k); this.rot('shoulderR', 0, 0, -(0.018 * breath - 0.008 * sway) * k)
-    // arms never freeze in a rigid A-pose: a tiny, out-of-phase swing of upper arms and forearms (less while gesturing)
-    const loose = k * (1 - 0.6 * c.speak)
-    this.arm('L', 0.03 * sway * loose, k * (0.03 + 0.025 * S(t * TAU / 6.1 + ph)), k * (0.05 + 0.04 * S(t * TAU / 4.7 + ph2)))
-    this.arm('R', 0.03 * S(t * TAU / 5.9 + ph2) * loose, k * (0.03 + 0.025 * S(t * TAU / 6.7 + ph3)), k * (0.05 + 0.04 * S(t * TAU / 5.1 + ph)))
+    // arms never freeze in the rigid A-pose: they hang close to the body with a slight elbow bend, plus a tiny out-of-phase swing (less while gesturing)
+    const loose = k * (1 - 0.6 * c.speak), hd = (side) => (c.holdSide === side ? c.hold : 0)
+    this.arm('L', 0.03 * sway * loose, k * (REST_OUT + 0.025 * S(t * TAU / 6.1 + ph)), k * (REST_FORE + 0.04 * S(t * TAU / 4.7 + ph2)))
+    this.arm('R', 0.03 * S(t * TAU / 5.9 + ph2) * loose, k * (REST_OUT + 0.025 * S(t * TAU / 6.7 + ph3)), k * (REST_FORE + 0.04 * S(t * TAU / 5.1 + ph)))
+    // holding a prop (insert shots): elbow bent, hand lifted to the front, fingers closed around it
+    for (const side of ['L', 'R']) {
+      const h = hd(side); if (h < 1e-3) continue
+      this.arm(side, 0.6 * h, -REST_OUT * h * 0.9, 1.0 * h); this.rot(`hand${side}`, 0.15 * h, (side === 'R' ? -1 : 1) * 0.7 * h, 0)   // chest height, palm turned to the front
+      for (const f of this.fingers[side]) this.rotBone(f.b, h * (f.thumb ? 0.3 : 0.45 + 0.3 * f.j), 0, 0)   // +X curls the finger towards the palm on both hands (measured on the Mixamo rig)
+    }
     // listening: slow head tilt towards the speaker plus an occasional nod (one every ~3-4 s, never at the same time for two actors)
     let hx = 0, hy = 0, hz = 0
     if (c.listen > 1e-3) {
@@ -113,10 +125,13 @@ export class CharacterAnimator {
     if (c.speak > 1e-3) {
       const n = c.spoken, I = 0.6 + 0.4 * (((n * 0.618 + this.seed) % 1 + 1) % 1), style = n % 3, w = c.speak * I, b = clamp(c.beat, 0, 1)
       const lead = n % 2 ? 'R' : 'L', off = lead === 'L' ? 'R' : 'L', sl = style === 2 ? 0.4 : 1, so = style === 1 ? 0.15 : 0.45
-      hx += w * (0.07 * b + 0.015 * S(t * 5.1 + ph)); hy += w * 0.03 * S(t * 2.3 + ph2) * (style === 2 ? 2 : 1)
-      this.arm(lead, w * sl * (0.12 + 0.3 * b), w * sl * 0.05 * b, w * sl * 0.28 * b); this.arm(off, w * so * (0.1 + 0.2 * b), 0, w * so * 0.2 * b)
-      this.rot('handL', w * 0.08 * b * (lead === 'L' ? 1 : 0.3), 0, 0); this.rot('handR', w * 0.08 * b * (lead === 'R' ? 1 : 0.3), 0, 0)
-      this.rot('chest', w * 0.015 * b, 0, 0)
+      const swing = 0.5 + 0.5 * S(t * 3.1 + ph3), sw2 = 0.5 + 0.5 * S(t * 2.3 + ph)
+      hx += w * (0.11 * b + 0.02 * S(t * 5.1 + ph)); hy += w * 0.05 * S(t * 2.3 + ph2) * (style === 2 ? 2 : 1)
+      // the leading hand rises to chest height on emphasis; the other follows more quietly; shoulders lift with the beat
+      this.arm(lead, w * sl * (0.3 + 0.35 * swing + 0.6 * b), w * sl * 0.05 * b, w * sl * (0.45 + 0.8 * b)); this.arm(off, w * so * (0.15 + 0.3 * sw2 + 0.35 * b), 0, w * so * (0.25 + 0.55 * b))
+      this.rot('shoulderL', 0, 0, w * 0.05 * b * (lead === 'L' ? 1 : 0.5)); this.rot('shoulderR', 0, 0, -w * 0.05 * b * (lead === 'R' ? 1 : 0.5))
+      this.rot('handL', w * 0.14 * b * (lead === 'L' ? 1 : 0.3), 0, 0); this.rot('handR', w * 0.14 * b * (lead === 'R' ? 1 : 0.3), 0, 0)
+      this.rot('chest', w * 0.025 * b, 0, 0)
     }
     // gaze: neck takes 40 %, head 60 % of the turn, both limited so the neck never breaks
     const gy = clamp(c.gazeYaw, -YAW_MAX, YAW_MAX), gp = clamp(c.gazePitch, -PITCH_MAX, PITCH_MAX)
@@ -124,7 +139,7 @@ export class CharacterAnimator {
   }
 
   // pose at time t
-  update(t, { talk = 0, speak = 0, spoken = 0, beat = 0, listen = 0, listened = 0, gazeYaw = 0, gazePitch = 0 } = {}) {
+  update(t, { hold = 0, holdSide = 'R', talk = 0, speak = 0, spoken = 0, beat = 0, listen = 0, listened = 0, gazeYaw = 0, gazePitch = 0 } = {}) {
     // Take back last frame's procedural offsets exactly. (The mixer only writes a bone when its own value changed, so bones must hold
     // what it last wrote; resetting them from outside, or skeleton.pose(), makes a frame depend on the ones before it.)
     for (const [b, q] of this.undo) b.quaternion.copy(q); this.undo.clear()
@@ -155,7 +170,7 @@ export class CharacterAnimator {
     for (const [name, k] of Object.entries(pw)) if (k > 1e-3 && PROCS[name]) PROCS[name].call(this, t, Math.min(1, k), e)
     // life layer: calm = how much the body is free to idle (walking and falling own the pose)
     const calm = clamp(1 - (aw.get(this.actions.walk) || 0) * 0.85 - (aw.get(this.actions.fall) || 0), 0, 1)
-    this.life(t, { calm, e, beat, speak: clamp(speak, 0, 1), spoken, listen: clamp(listen, 0, 1) * (1 - clamp(speak, 0, 1)), listened, gazeYaw, gazePitch })
+    this.life(t, { hold: clamp(hold, 0, 1), holdSide, calm, e, beat, speak: clamp(speak, 0, 1), spoken, listen: clamp(listen, 0, 1) * (1 - clamp(speak, 0, 1)), listened, gazeYaw, gazePitch })
     this._talked = e > 0.02
     this.ch.root.updateMatrixWorld(true)
   }
