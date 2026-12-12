@@ -5,11 +5,17 @@ let CAT = null, P = null, slug = new URLSearchParams(location.search).get('p'), 
 
 const toolById = (id) => CAT.tools.find((t) => t.id === id);
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+// Long-Form hides the tools it does not build yet (longform: false from the server); Short-form shows all
+const modeNow = () => (P ? P.mode || 'short' : $('#newMode').value);
+const allowed = (t) => !(modeNow() === 'long' && t.longform === false);
+// approximate build time, always labelled as not validated by real renders
+const estimateText = (e) => { const f = (m) => (m < 60 ? `${m} min` : `${(m / 60).toFixed(1)} h`); return `Episode ≈ ${(e.seconds / 60).toFixed(1)} min · Estimated build time ≈ ${f(e.minutes[0])}–${f(e.minutes[1])} (approximate, not validated by real renders)`; };
 
 // ---------- catalog (only tools with a working example) ----------
 function renderCatalog() {
   const f = $('#filter').value.trim().toLowerCase(), nav = $('#catalog'); nav.innerHTML = '';
   for (const t of CAT.tools) {
+    if (!allowed(t)) continue;
     const styles = t.styles.filter((s) => !f || (t.name + ' ' + s.name).toLowerCase().includes(f));
     if (!styles.length) continue;
     const el = document.createElement('div'); el.className = 'tool';
@@ -48,6 +54,16 @@ function showVideo(src, loop = true) {
 }
 $('#mute').onclick = () => { const v = $('#player'); v.muted = !v.muted; $('#mute').textContent = v.muted ? '🔇' : '🔊'; };
 $('#filter').oninput = renderCatalog;
+// episode length: Long-Form only; 1–20 minutes, custom value clamped to that range
+const minutesNow = () => Math.min(20, Math.max(1, Math.round(+($('#newMinutes').value === 'custom' ? $('#newMinutesCustom').value : $('#newMinutes').value)) || 8));
+const syncMinutes = () => { const long = modeNow() === 'long'; $('#newMinutes').hidden = !long; $('#newMinutesCustom').hidden = !(long && $('#newMinutes').value === 'custom'); };
+$('#newMinutes').onchange = syncMinutes;
+$('#newMode').onchange = () => {
+  syncMinutes();
+  if (modeNow() === 'long') $('#newFormat').value = '16:9'; // YouTube default; clips are cut 9:16 later
+  if (selected && !allowed(toolById(selected.tool))) { const t = CAT.tools.find(allowed), st = t.styles.find((s) => s.example) || t.styles[0]; select(t.id, st.id); }
+  renderCatalog();
+};
 $('#useInScene').onclick = (e) => {
   if (!P || !selected) return;
   e.stopPropagation();
@@ -61,14 +77,54 @@ $('#useInScene').onclick = (e) => {
   setTimeout(() => document.addEventListener('click', () => m.remove(), { once: true }), 0);
 };
 
+// ---------- visual references (images for characters, places, style or other) ----------
+let pendingRefs = []; // new video: images sent with the prompt and saved into the project
+const REF_LABEL = { personaje: 'Personaje', escenario: 'Escenario', estilo: 'Estilo visual', otra: 'Otra' };
+const readImage = (file) => new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = no; fr.readAsDataURL(file); });
+async function readRefFiles(files, category) {
+  const out = [];
+  for (const f of files) {
+    if (!/^image\/(png|jpeg|webp)$/.test(f.type)) { alert(`${f.name}: only PNG, JPG or WebP`); continue; }
+    if (f.size > 8 * 1024 * 1024) { alert(`${f.name} is over 8 MB`); continue; }
+    out.push({ name: f.name, category, dataUrl: await readImage(f) });
+  }
+  return out;
+}
+function renderRefs() {
+  if (!P) return;
+  $('#refList').innerHTML = (P.refs || []).map((r) => `<div class="ref"><img src="/files/${esc(P.slug)}/${esc(r.file)}" alt="${esc(r.name)}"><div class="cap"><b title="${esc(r.name)}">${esc(r.name)}</b><span>${esc(REF_LABEL[r.category] || r.category)}</span></div><button data-id="${esc(r.id)}" title="Remove reference">×</button></div>`).join('');
+  $('#refList').querySelectorAll('button').forEach((b) => (b.onclick = async () => {
+    const r = await api(`/api/project/${P.slug}/refdel`, { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) });
+    if (r.error) return alert(r.error);
+    P = r; renderRefs();
+  }));
+}
+$('#refFile').onchange = async (e) => {
+  if (!P) return;
+  const files = await readRefFiles([...e.target.files], $('#refCat').value); e.target.value = '';
+  for (const [i, r] of files.entries()) {
+    $('#refState').textContent = `uploading ${i + 1}/${files.length}…`;
+    const res = await api(`/api/project/${P.slug}/ref`, { method: 'POST', body: JSON.stringify(r) });
+    if (res.error) { alert(res.error); break; }
+    P = res;
+  }
+  $('#refState').textContent = files.length ? 'saved' : '';
+  renderRefs();
+};
+$('#newRefFile').onchange = async (e) => {
+  pendingRefs.push(...await readRefFiles([...e.target.files], $('#newRefCat').value)); e.target.value = '';
+  $('#newRefState').textContent = pendingRefs.length ? `${pendingRefs.length} reference(s) will be saved with the video` : '';
+};
+
 // ---------- prompt → script ----------
 $('#promptForm').onsubmit = async (e) => {
   e.preventDefault();
   const prompt = $('#prompt').value.trim(); if (!prompt) { $('#prompt').focus(); return; }
   $('#writeScript').disabled = true;
-  const r = await api('/api/script', { method: 'POST', body: JSON.stringify({ prompt, format: $('#newFormat').value, style: selected ? `${selected.tool}/${selected.style}` : null }) });
+  const r = await api('/api/script', { method: 'POST', body: JSON.stringify({ prompt, mode: $('#newMode').value, minutes: minutesNow(), format: $('#newFormat').value, style: selected ? `${selected.tool}/${selected.style}` : null, refs: pendingRefs }) });
   $('#writeScript').disabled = false;
   if (r.error) return alert(r.error);
+  pendingRefs = []; $('#newRefState').textContent = '';
   $('#prompt').value = '';
   history.replaceState(null, '', '?p=' + r.slug); slug = r.slug;
   P = await api('/api/project/' + slug); await loadProjects(); renderProject();
@@ -94,7 +150,7 @@ async function loadProjects() {
 function toolOptions(cur) {
   let html = '<option value="">— pick —</option>', found = false;
   for (const t of CAT.tools) {
-    const st = t.styles; if (!st.length) continue;
+    const st = t.styles; if (!st.length || !allowed(t)) continue;
     html += `<optgroup label="${esc(t.name)}">` + st.map((s) => { const v = `${t.id}/${s.id}`; if (v === cur) found = true; return `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(s.name)}</option>`; }).join('') + '</optgroup>';
   }
   if (cur && !found) html += `<option value="${esc(cur)}" selected>${esc(cur)}</option>`;
@@ -138,13 +194,33 @@ $('#projectStyle').onchange = () => {
 function renderProject() {
   $('#empty').hidden = !!P; $('#proj').hidden = !P;
   if (!P) return;
-  $('#title').value = P.title || ''; $('#format').value = P.format || '9:16'; $('#voice').value = P.voice?.on === true ? P.voice.voice : 'none'; $('#music').value = P.music && P.music !== 'auto' ? P.music : 'lofi';
-  $('#ideaLine').textContent = (P.styleName ? 'Style: ' + P.styleName + ' · ' : '') + (P.idea ? 'Prompt: ' + P.idea : '');
+  $('#title').value = P.title || ''; $('#format').value = P.format || '9:16'; $('#voice').value = P.voice?.on === true ? (P.voice.engine === 'elevenlabs' ? 'el:' + P.voice.voice : P.voice.voice) : 'none';
+  $('#voicePreview').hidden = !$('#voice').value.startsWith('el:'); $('#music').value = P.music && P.music !== 'auto' ? P.music : 'lofi';
+  $('#ideaLine').textContent = (P.mode === 'long' ? 'Long-form · ' : '') + (P.styleName ? 'Style: ' + P.styleName + ' · ' : '') + (P.idea ? 'Prompt: ' + P.idea : '');
+  $('#newMode').value = P.mode === 'long' ? 'long' : 'short';
+  syncMinutes();
+  renderCatalog();
   const ps = $('#projectStyle'), cur = P.style || P.scenes.find((s) => s.tool)?.tool || '';
   ps.innerHTML = toolOptions(cur).replace('— pick —', 'Style: pick one'); ps.value = cur;
   ps.disabled = ['building', 'writing-script'].includes(P.status);
-  renderScenes(); renderLive();
+  renderScenes(); renderLive(); renderRefs(); renderPs2();
 }
+let cineEdited = false;
+// PS2 style: the `cine` the generator wrote is editable here and is what the engine plays; the preview stills use estimated timing (no ElevenLabs)
+function renderPs2() {
+  const on = !!(P && P.cine && String(P.style || '') === 'animation-styles/ps2'); $('#ps2Block').hidden = !on; if (!on) return;
+  if (document.activeElement !== $('#cineJson')) $('#cineJson').value = JSON.stringify(P.cine, null, 2);
+}
+$('#cineJson').oninput = () => { try { P.cine = JSON.parse($('#cineJson').value); cineEdited = true; $('#cineState').textContent = 'saving…'; touch(); } catch { $('#cineState').textContent = 'invalid JSON (not saved yet)'; } };
+$('#ps2Preview').onclick = async () => {
+  const b = $('#ps2Preview'); b.disabled = true; $('#cineState').textContent = 'rendering stills (free, no voice)…';
+  if (dirty) await save();
+  const r = await api(`/api/project/${P.slug}/ps2preview`, { method: 'POST', body: '{}' });
+  b.disabled = false;
+  if (r.error) { $('#cineState').textContent = 'error: ' + r.error.slice(0, 160); return; }
+  $('#cineState').textContent = `${r.stills.length} stills · about ${Math.round(r.seconds)} s with the real voice`;
+  $('#ps2Stills').innerHTML = r.stills.map((s) => `<figure style="margin:4px"><img src="${s.url}?t=${Date.now()}" style="height:220px"><figcaption>${s.t}s</figcaption></figure>`).join('');
+};
 const STATUS = { 'writing-script': 'writing script…', 'script-ready': 'script ready: edit & validate', ready: 'script ready: edit & validate', draft: 'draft', 'build-requested': 'waiting for Claude', building: 'generating video…', done: 'done', error: 'error' };
 function renderLive() {
   const st = $('#status'); st.textContent = STATUS[P.status] || P.status; st.className = 'status ' + P.status;
@@ -158,7 +234,18 @@ function renderLive() {
   $('#log').innerHTML = (P.log || []).slice(-80).map((l) => `<li><time>${new Date(l.at).toLocaleTimeString()}</time>${esc(l.text)}</li>`).join('');
   $('#log').parentElement.scrollTop = 1e6;
   $('#showFinal').hidden = !P.final;
+  const long = P.mode === 'long';
+  $('#estimate').hidden = !(long && P.estimate); if (!$('#estimate').hidden) $('#estimate').textContent = estimateText(P.estimate);
+  $('#clipsBlock').hidden = !(long && (P.final || (P.clips || []).length));
+  $('#extract').disabled = !!P.clipping;
+  $('#clipsState').textContent = P.clipping ? 'choosing and cutting clips…' : '';
+  $('#clipList').innerHTML = (P.clips || []).map((c, i) => `<li><a href="/files/${esc(P.slug)}/${esc(c.file)}" target="_blank">${i + 1}. ${esc(c.title)}</a> <span class="muted">${c.start}–${c.end} s · ${esc(c.why)}</span></li>`).join('');
 }
+$('#extract').onclick = async () => {
+  const r = await api(`/api/project/${P.slug}/clips`, { method: 'POST', body: '{}' });
+  if (r.error) return alert(r.error);
+  P = r; renderLive();
+};
 // ---------- the finished video: its own window, closes only with "Close" ----------
 function openFinal(autoplay = true) {
   if (!P || !P.final) return;
@@ -184,16 +271,36 @@ function touch() { dirty = true; $('#saveState').textContent = 'saving…'; clea
 async function save() {
   if (!P) return;
   clearTimeout(saveTimer);
-  P = await api('/api/project/' + P.slug, { method: 'PUT', body: JSON.stringify({ title: P.title, format: P.format, voice: P.voice, music: P.music, scenes: P.scenes, style: P.style, styleName: P.styleName }) });
-  dirty = false; $('#saveState').textContent = 'saved'; renderLive();
+  P = await api('/api/project/' + P.slug, { method: 'PUT', body: JSON.stringify({ title: P.title, format: P.format, voice: P.voice, music: P.music, scenes: P.scenes, style: P.style, styleName: P.styleName, ...(cineEdited ? { cine: P.cine } : {}) }) });
+  cineEdited = false; dirty = false; $('#saveState').textContent = 'saved'; renderLive();
 }
 $('#title').oninput = () => { P.title = $('#title').value; touch(); };
 $('#format').onchange = () => { P.format = $('#format').value; touch(); };
-$('#voice').onchange = () => { const v = $('#voice').value; P.voice = v === 'none' ? { engine: 'kokoro', voice: 'none', on: false } : { engine: 'kokoro', voice: v, on: true }; touch(); };
+$('#voice').onchange = () => {
+  const v = $('#voice').value;
+  P.voice = v === 'none' ? { engine: 'kokoro', voice: 'none', on: false } : v.startsWith('el:') ? { engine: 'elevenlabs', voice: v.slice(3), on: true } : { engine: 'kokoro', voice: v, on: true };
+  $('#voicePreview').hidden = !v.startsWith('el:'); touch();
+};
+// ElevenLabs voices of the account (only names and ids come from the server; the key stays in video-studio/.env)
+async function loadVoices() {
+  const r = await api('/api/voices'), g = $('#elGroup'); g.innerHTML = '';
+  if (r.error) { g.insertAdjacentHTML('beforeend', `<option disabled value="">ElevenLabs: ${esc(r.error)}</option>`); return; }
+  for (const v of r.voices || []) g.insertAdjacentHTML('beforeend', `<option value="el:${esc(v.id)}">${esc(v.name)}</option>`);
+}
+$('#voicePreview').onclick = async () => {
+  const v = $('#voice').value; if (!v.startsWith('el:')) return;
+  const btn = $('#voicePreview'), sample = (P?.scenes || []).map((s) => (s.narration || '').trim()).find(Boolean) || '';
+  btn.disabled = true; btn.textContent = 'Generating…';
+  const r = await api('/api/voice/preview', { method: 'POST', body: JSON.stringify({ voice: v.slice(3), text: sample }) });
+  btn.disabled = false; btn.textContent = '▶ Sample';
+  if (r.error) return alert(r.error);
+  const a = $('#voiceAudio'); a.src = r.url; a.play().catch(() => {});
+};
 $('#music').onchange = () => { P.music = $('#music').value; touch(); };
 $('#addScene').onclick = () => { if (!P) return; const last = P.scenes[P.scenes.length - 1]; const s0 = last ? +last.end : 0; P.scenes.push({ n: P.scenes.length + 1, start: s0, end: +(s0 + 3).toFixed(1), tool: last ? last.tool : '', visual: '', narration: '', onscreen: '', sound: '', notes: '' }); renderScenes(); touch(); };
 $('#build').onclick = async () => {
-  if (!confirm('Generate the video from this script? Claude Code will render every scene (this can take a while).')) return;
+  const est = P.mode === 'long' && P.estimate ? '\n\n' + estimateText(P.estimate) : '';
+  if (!confirm('Generate the video from this script? Claude Code will render every scene (this can take a while).' + est)) return;
   if (dirty) await save();
   try { if (window.Notification && Notification.permission === 'default') Notification.requestPermission(); } catch {}
   P = await api(`/api/project/${P.slug}/build`, { method: 'POST', body: '{}' }); renderScenes(); renderLive();
@@ -207,7 +314,9 @@ setInterval(async () => {
   const fresh = await api('/api/project/' + P.slug); if (fresh.error) return;
   const changedScenes = JSON.stringify(fresh.scenes) !== JSON.stringify(P.scenes) || fresh.status !== lastStatus;
   const becameDone = fresh.final && fresh.final !== P.final;
+  const refsChanged = JSON.stringify(fresh.refs || []) !== JSON.stringify(P.refs || []);
   P = fresh;
+  if (refsChanged) renderRefs();
   if (changedScenes && !document.activeElement?.closest?.('#sceneRows')) { renderProject(); if (lastStatus === 'writing-script') loadProjects(); }
   lastStatus = P.status;
   renderLive();
@@ -216,6 +325,7 @@ setInterval(async () => {
 
 (async () => {
   CAT = await api('/api/catalog');
+  await loadVoices();
   await loadProjects();
   if (slug) { P = await api('/api/project/' + slug); if (P.error) P = null; }
   lastStatus = P?.status;

@@ -32,7 +32,7 @@ For every scene, in order (report each with `node vs.mjs progress <slug> "scene 
 2. Use the tool's working setup in `BUILD/demos/…` (see `catalog.json` → `build`, and the notes below) as the template: copy it to `VS/projects/<slug>/work/<tool>-<n>/`, never edit the demo in place.
 3. Check before moving on: `ffmpeg -i clip -vf "fps=2,scale=200:-2,tile=8x1" -frames:v 1 sheet.jpg`, then Read it. Does it show the scene's `visual`? Any blank frames, zoom flashes, cut-off subjects? Fix once.
 Keep the subject identical across scenes (same character, colours) when it is the same story.
-When all scenes are done: `node "$VS/tools/stitch.mjs" <slug> [--music lofi|ambient|upbeat|epic|none]` → `projects/<slug>/final.mp4`. Watch it as a contact sheet (1 frame per second) and fix real problems, then `node vs.mjs done <slug> final.mp4` and `vs.mjs reply` a 2-line summary (length, tools, anything you couldn't do). Tell the user to listen once: Claude can't hear the mix.
+When all scenes are done: `node "$VS/tools/stitch.mjs" <slug> [--music lofi|ambient|upbeat|epic|none]` → `projects/<slug>/final.mp4`. The stitch mixes the clip's own audio, one sound effect per scene from its `sound` field (ElevenLabs sound generation, cached in `projects/<slug>/sfx/`), the narration if the user picked a voice, and the music under them. Do not add sound yourself: the stitch does it. Watch it as a contact sheet (1 frame per second) and fix real problems, then `node vs.mjs done <slug> final.mp4` and `vs.mjs reply` a 2-line summary (length, tools, anything you couldn't do). Tell the user to listen once: Claude can't hear the mix.
 
 ## Tool notes (learned on this PC: Windows, Intel GPU, user name with "Á")
 - **animation-styles** (`demos/animation-styles`): one beat per scene in `story.json`; new subjects = new draw functions like `lib/fire.js` / `lib/fire3d.js`, used by every style. 3D looks ≈ 2–7 s/frame.
@@ -47,6 +47,12 @@ When all scenes are done: `node "$VS/tools/stitch.mjs" <slug> [--music lofi|ambi
 - **lemo-opuscar**: `LEMO_OPUSCAR_HOME=BUILD/repos/lemomo-ai_lemo-opuscar`, follow its `AGENTS.md`; budget 30–60 min.
 - Python with this user's path: espeak/Kokoro need ASCII paths (handled in `studio/tts/speak.py`).
 - Disk C: is nearly full: clean `BUILD/tmp-remotion` after big Remotion renders.
+
+## Long-Form (project `mode` is `"long"`)
+- An episode of the length the user picked (1–20 min, default 8; about 4 s per scene, so about 15 scenes per minute), 16:9 by default. The build runs in **blocks of 12 scenes**, one Claude session per block, in order. The server gives you the block's scene numbers and the episode **bible** (characters, look, palette, tone): repeat the bible exactly in every block.
+- Before the first scene of a block, extract the last frame of the scene before it and look at it, so the look and the story carry on from there.
+- Only the last block stitches and marks the project done. Lemo and story-video are not built in Long-Form.
+- Clips (30–50 s, 9:16, subtitles) are cut afterwards from the finished episode by `tools/clips.mjs`; you do not build them.
 
 ## Rules
 - The user's scene table is the contract: build what it says; if something can't be done with the chosen tool, say so in a note and use the closest tool rather than silently changing the story.

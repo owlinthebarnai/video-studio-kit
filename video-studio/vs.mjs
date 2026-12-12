@@ -7,12 +7,16 @@
 //   node vs.mjs done <slug> <final.mp4>             mark the project finished and show the video in the UI
 //   node vs.mjs reply <slug> "text"                 a message from Claude, shown in the UI chat
 //   node vs.mjs show <slug>                          print the project JSON
+//   node vs.mjs shortcut                             put a "Video Studio" shortcut on the real Windows Desktop
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { writeScript, buildProject, stopBuild } from './agent.mjs';
+import { ps2Catalog, ps2Preview, cleanCine } from './tools/ps2cine.mjs';
+import { writeScript, buildProject, stopBuild, estimate, makeClips, LONG_EXCLUDED, prepRef, addRef, deleteRef } from './agent.mjs';
+import { listVoices, speak as speakEL } from './tools/elevenlabs.mjs';
+const view = (p) => ({ ...p, estimate: estimate(p) }); // project + approximate build time (never saved)
 const MANUAL = process.env.VS_MANUAL === '1'; // 1 = an interactive Claude session builds (vs.mjs wait)
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -64,7 +68,20 @@ async function handle(req, res) {
     // lemo lists all 66 styles (a missing clip shows "preview rendering"); other tools only show styles with a clip
     for (const t of c.tools) t.styles = t.styles.map((s) => ({ ...s, example: s.example && fs.existsSync(path.join(ROOT, s.example)) ? s.example : null })).filter((s) => s.example || t.id === 'lemo');
     c.tools = c.tools.filter((t) => t.styles.length);
+    for (const t of c.tools) t.longform = !LONG_EXCLUDED.includes(t.id); // the UI hides these in Long-Form
     return json(res, 200, c);
+  }
+  if (p === '/api/ps2/catalog') return json(res, 200, ps2Catalog());   // archetypes, voices, animations and accessories the PS2 generator is given
+  if (p === '/api/voices') { // ElevenLabs voices of the account (id and name only; the key never leaves the server)
+    try { return json(res, 200, { voices: await listVoices() }); } catch (e) { return json(res, 200, { voices: [], error: e.message }); }
+  }
+  if (p === '/api/voice/preview' && req.method === 'POST') { // a short listen before generating the episode
+    const b = await body(req), voice = String(b.voice || '');
+    if (!/^[A-Za-z0-9]{10,40}$/.test(voice)) return json(res, 400, { error: 'pick an ElevenLabs voice first' });
+    const text = String(b.text || 'Hola, esta es una prueba de voz para tu vídeo.').replace(/\s+/g, ' ').trim().slice(0, 300);
+    const dir = path.join(PROJECTS, '_voice-preview'); fs.mkdirSync(dir, { recursive: true });
+    try { await speakEL(text, voice, path.join(dir, `${voice}.mp3`)); } catch (e) { return json(res, 400, { error: e.message }); }
+    return json(res, 200, { url: `/files/_voice-preview/${voice}.mp3?t=${Date.now()}` });
   }
   if (p === '/api/projects') {
     const list = fs.readdirSync(PROJECTS).filter((d) => fs.existsSync(pfile(d))).map((d) => { const x = load(d); return { slug: x.slug, title: x.title, status: x.status, updatedAt: x.updatedAt }; });
@@ -73,14 +90,16 @@ async function handle(req, res) {
   if (p === '/api/script' && req.method === 'POST') {
     const b = await body(req); const prompt = String(b.prompt || '').trim();
     if (!prompt) return json(res, 400, { error: 'write a prompt' });
-    try { return json(res, 200, { slug: await writeScript(prompt, b.format || '9:16', b.style) }); } catch (e) { return json(res, 400, { error: e.message }); }
+    const mode = b.mode === 'long' ? 'long' : 'short';
+    const minutes = Math.min(20, Math.max(1, Math.round(+b.minutes) || 8)); // Long-Form episode length, 1–20 min
+    try { return json(res, 200, { slug: await writeScript(prompt, b.format || (mode === 'long' ? '16:9' : '9:16'), b.style, mode, minutes, Array.isArray(b.refs) ? b.refs : []) }); } catch (e) { return json(res, 400, { error: e.message }); }
   }
-  const pm = p.match(/^\/api\/project\/([a-z0-9-]+)(\/[a-z]+)?$/);
+  const pm = p.match(/^\/api\/project\/([a-z0-9-]+)(\/[a-z0-9]+)?$/);
   if (pm) {
     const slug = pm[1], action = pm[2];
     if (!fs.existsSync(pfile(slug))) { if (req.method === 'PUT') save(blank(slug)); else return json(res, 404, { error: 'no such project' }); }
     const cur = load(slug);
-    if (!action && req.method === 'GET') { if (cur.final && !cur.savedPath) { cur.savedPath = publishFinal(cur); save(cur); } return json(res, 200, cur); }
+    if (!action && req.method === 'GET') { if (cur.final && !cur.savedPath) { cur.savedPath = publishFinal(cur); save(cur); } return json(res, 200, view(cur)); }
     if (action === '/reveal' && req.method === 'POST') {
       const f = publishFinal(cur); if (!f) return json(res, 404, { error: 'no final video yet' });
       cur.savedPath = f; save(cur);
@@ -91,22 +110,40 @@ async function handle(req, res) {
     if (!action && req.method === 'PUT') {
       const b = await body(req);
       for (const k of ['title', 'idea', 'format', 'voice', 'music', 'scenes', 'style', 'styleName']) if (b[k] !== undefined) cur[k] = b[k];
+      if (b.cine !== undefined) { const r = cleanCine(b.cine); cur.cine = r.cine; for (const f of r.fixes) cur.log.push({ at: now(), text: 'PS2 cast fixed: ' + f }); }
       if (cur.status === 'done' && b.scenes !== undefined) cur.status = 'script-ready'; // edited after finishing: ready to generate again
       if (cur.status === 'draft' && cur.scenes.length) cur.status = 'script-ready';
-      return json(res, 200, save(cur));
+      return json(res, 200, view(save(cur)));
     }
     if (action === '/build' && req.method === 'POST') {
       const b = await body(req);
       if (b.text) cur.notes.push({ from: 'user', text: b.text, at: now(), read: false });
-      if (MANUAL) { cur.status = 'build-requested'; cur.log.push({ at: now(), text: 'Build requested from the UI' }); return json(res, 200, save(cur)); }
-      save(cur); buildProject(slug); return json(res, 200, load(slug));
+      if (MANUAL) { cur.status = 'build-requested'; cur.log.push({ at: now(), text: 'Build requested from the UI' }); return json(res, 200, view(save(cur))); }
+      save(cur); buildProject(slug); return json(res, 200, view(load(slug)));
     }
-    if (action === '/stop' && req.method === 'POST') { stopBuild(slug); return json(res, 200, load(slug));
+    if (action === '/ps2preview' && req.method === 'POST') { // free stills of the shots with estimated timing: no ElevenLabs, no voice
+      if (!cur.cine) return json(res, 400, { error: 'This project has no PS2 cinematic yet' });
+      try { return json(res, 200, await ps2Preview(slug, cur)); } catch (e) { return json(res, 500, { error: e.message }); }
+    }
+    if (action === '/stop' && req.method === 'POST') { stopBuild(slug); return json(res, 200, view(load(slug)));
     }
     if (action === '/note' && req.method === 'POST') {
       const b = await body(req);
       if (b.text) cur.notes.push({ from: 'user', text: String(b.text).slice(0, 4000), at: now(), read: false });
-      return json(res, 200, save(cur));
+      return json(res, 200, view(save(cur)));
+    }
+    if (action === '/ref' && req.method === 'POST') { // one visual reference: {name, category, dataUrl}, images only, 8 MB max
+      let r; try { r = prepRef(await body(req)); } catch (e) { return json(res, 400, { error: e.message }); }
+      return json(res, 200, view(addRef(slug, r)));
+    }
+    if (action === '/refdel' && req.method === 'POST') { // remove a reference by id; the image file goes too
+      const b = await body(req);
+      try { return json(res, 200, view(deleteRef(slug, String(b.id || '')))); } catch (e) { return json(res, 404, { error: e.message }); }
+    }
+    if (action === '/clips' && req.method === 'POST') { // Long-Form only, after the episode is finished
+      if (cur.mode !== 'long' || !cur.final) return json(res, 400, { error: 'Clips come from a finished Long-Form video' });
+      if (!cur.clipping) makeClips(slug); // runs in the background; the UI follows its log and clips
+      return json(res, 200, view(load(slug)));
     }
   }
   json(res, 404, { error: 'not found' });
@@ -148,6 +185,13 @@ if (cmd === 'serve') {
   const slug = process.argv[3], p = load(slug); p.notes.push({ from: 'claude', text: process.argv[4] || '', at: now(), read: true }); save(p); console.log('ok');
 } else if (cmd === 'show') {
   console.log(JSON.stringify(load(process.argv[3]), null, 1));
+} else if (cmd === 'shortcut') {
+  // the Desktop folder is asked from Windows (it may be redirected); a OneDrive location is refused, not used
+  const bat = path.resolve(ROOT, '..', 'Start Video Studio.cmd'), q = (s) => s.replace(/'/g, "''");
+  const ps = `$d = [Environment]::GetFolderPath('Desktop'); if ($d -match 'OneDrive') { Write-Output ('ONEDRIVE ' + $d); exit 3 }; if (-not (Test-Path -LiteralPath $d)) { Write-Output ('MISSING ' + $d); exit 4 }; $lnk = Join-Path $d 'Video Studio.lnk'; $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $s.TargetPath = '${q(bat)}'; $s.WorkingDirectory = '${q(path.dirname(bat))}'; $s.WindowStyle = 7; $s.Description = 'Video Studio'; $s.Save(); Write-Output ('OK ' + $lnk)`;
+  const r = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { encoding: 'utf8' });
+  console.log((r.stdout || r.stderr).trim());
+  if (r.status !== 0) { console.error('shortcut not created'); process.exit(r.status || 1); }
 } else {
   console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 10).join('\n'));
 }
