@@ -14,6 +14,8 @@ import { resolveBoneName } from './ps2Rig.js'
 
 const j = async (u) => { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: ${r.status}`); return r.json() }
 const smooth = (u) => { u = Math.max(0, Math.min(1, u)); return u * u * (3 - 2 * u) }
+const easeIO = (u) => { u = Math.max(0, Math.min(1, u)); return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2 }   // easeInOutCubic
+const BODY_FOLLOW = 30 * Math.PI / 180   // the head leads; the body only turns when the target is further than this
 const angDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d }   // shortest turn from a to b
 //
 // SCRIPT KEYS (besides cast / props / dialogue / shots / anims / tints / lighting / moves, see PS2-CINEMATICS.md):
@@ -102,14 +104,18 @@ export async function createCutscene({ renderer, W, H, scenePath, lw = 405, lh =
   // yaw turns (walks turn towards where they go, lookAt turns towards a target). Resolved once here, in time order.
   const actions = (script.actions || []).filter((a) => a && (a.do || a.type)).map((a) => ({ ...a, do: String(a.do || a.type), t: atOf(a) })).sort((a, b) => a.t - b.t)
   const castPos = (id) => script.cast[id]?.pos || [0, 0, 0]
+  const gazeEv = Object.fromEntries(ids.map((id) => [id, []]))   // head/neck targets over time: { t, dur, target: ref | null (= straight ahead) }
+  for (const [id, p] of Object.entries(script.cast)) if (gazeEv[id] && p.face) gazeEv[id].push({ t: 0, dur: 0.01, target: p.face })
   const track = Object.fromEntries(ids.map((id) => [id, []])), yawEv = Object.fromEntries(ids.map((id) => [id, []]))
   for (const m of moves) { track[m.char]?.push({ t: m.t, k: 'set', pos: m.pos }); if (m.rotY != null) yawEv[m.char]?.push({ t: m.t, dur: 0, to: m.rotY }) }
+  // walking starts and stops softly: speed ramps up and down over r seconds (trapezoid), constant in between. Returns the travelled fraction 0..1.
+  const walkU = (x, T) => { const r = Math.min(0.45, T / 2.5), v = 1 / (T - r); x = Math.max(0, Math.min(T, x)); return x < r ? v * x * x / (2 * r) : x < T - r ? v * (r / 2 + x - r) : 1 - v * (T - x) * (T - x) / (2 * r) }
   const posAt = (id, t) => {
     let cur = castPos(id)
     for (const e of [...(track[id] || [])].sort((a, b) => a.t - b.t)) {
       if (e.t > t + 1e-6) break
       if (e.k === 'set') cur = e.pos
-      else { const u = Math.max(0, Math.min(1, (t - e.t) / e.dur)); cur = t >= e.t + e.dur ? e.to : [e.from[0] + (e.to[0] - e.from[0]) * u, e.from[1] + (e.to[1] - e.from[1]) * u, e.from[2] + (e.to[2] - e.from[2]) * u] }
+      else { const u = walkU((t - e.t), e.dur); cur = t >= e.t + e.dur ? e.to : [e.from[0] + (e.to[0] - e.from[0]) * u, e.from[1] + (e.to[1] - e.from[1]) * u, e.from[2] + (e.to[2] - e.from[2]) * u] }
     }
     return cur
   }
@@ -126,15 +132,49 @@ export async function createCutscene({ renderer, W, H, scenePath, lw = 405, lh =
       else if (Number.isFinite(tp[1])) to[1] = tp[1]
       const dist = Math.hypot(to[0] - from[0], to[2] - from[2]), dur = Math.max(0.4, a.dur ?? dist / (a.speed || 1.4))
       track[a.char].push({ t: a.t, k: 'walk', from, to, dur }); walks.push({ char: a.char, t: a.t, dur })
-      if (dist > 0.05) yawEv[a.char].push({ t: a.t, dur: 0.25, to: yawTo(from, to) })
-      if (a.face) { const fp = refPos(a.face, a.t + dur); if (fp) yawEv[a.char].push({ t: a.t + dur, dur: 0.3, to: yawTo(to, fp) }) }
+      if (dist > 0.05) yawEv[a.char].push({ t: a.t, dur: 0.35, to: yawTo(from, to) })
+      gazeEv[a.char].push({ t: a.t, dur: 0.3, target: null })
+      if (a.face) { const fp = refPos(a.face, a.t + dur); if (fp) { yawEv[a.char].push({ t: a.t + dur, dur: 0.45, gaze: true, want: yawTo(to, fp) }); gazeEv[a.char].push({ t: a.t + dur, dur: 0.3, target: a.face }) } }
     } else if (a.do === 'lookAt') {
       const from = posAt(a.char, a.t), tp = refPos(a.target ?? a.to, a.t); if (!tp) { console.warn(`[ps2] lookAt: unknown target ${JSON.stringify(a.target ?? a.to)}`); continue }
-      yawEv[a.char].push({ t: a.t, dur: a.dur ?? 0.35, to: yawTo(from, tp) })
+      yawEv[a.char].push({ t: a.t, dur: Math.max(a.dur ?? 0.35, 0.55), gaze: true, want: yawTo(from, tp) }); gazeEv[a.char].push({ t: a.t, dur: 0.3, target: a.target ?? a.to })   // head first, body only if > 30 deg
     }
   }
-  for (const id of ids) { let prev = chars[id].baseY; yawEv[id].sort((a, b) => a.t - b.t); for (const e of yawEv[id]) { e.from = prev; prev = e.to } }
-  const yawAt = (id, t) => { const e = yawEv[id].findLast((x) => x.t <= t + 1e-6); if (!e) return chars[id].baseY; return e.from + angDiff(e.from, e.to) * (e.dur > 0 ? smooth((t - e.t) / e.dur) : 1) }
+  for (const id of ids) {
+    let prev = chars[id].baseY; yawEv[id].sort((a, b) => a.t - b.t)
+    for (const e of yawEv[id]) {
+      if (e.gaze) { if (Math.abs(angDiff(prev, e.want)) <= BODY_FOLLOW) e.to = prev; else { e.to = e.want; e.t += 0.1 } }   // small turns stay in the head; big ones start 0.1 s after the head
+      e.from = prev; prev = e.to
+    }
+    gazeEv[id].sort((a, b) => a.t - b.t)
+  }
+  const yawAt = (id, t) => { const e = yawEv[id].findLast((x) => x.t <= t + 1e-6); if (!e) return chars[id].baseY; return e.from + angDiff(e.from, e.to) * (e.dur > 0 ? easeIO((t - e.t) / e.dur) : 1) }
+  // head gaze relative to the body: yaw/pitch to the target, blended between consecutive targets with easeInOutCubic
+  const gazeDy = {}; for (const [id, pr] of Object.entries(props)) { const bb = new THREE.Box3().setFromObject(pr.root); gazeDy[id] = bb.isEmpty() ? 0.6 : (bb.min.y + bb.max.y) / 2 - pr.root.position.y }
+  const gazeOne = (id, t, ref) => {
+    const me = posAt(id, t), tp = refPos(ref, t); if (!tp) return { yaw: 0, pitch: 0 }
+    const ty = Array.isArray(ref) ? tp[1] : chars[ref] ? tp[1] + 1.55 : tp[1] + (gazeDy[ref] ?? 0.6), hd = Math.hypot(tp[0] - me[0], tp[2] - me[2])
+    return { yaw: angDiff(yawAt(id, t), yawTo(me, tp)), pitch: hd < 0.05 ? 0 : -Math.atan2(ty - (me[1] + 1.55), hd) }
+  }
+  const gazeAt = (id, t, k = gazeEv[id].findLastIndex((x) => x.t <= t + 1e-6)) => {
+    if (k < 0) return { yaw: 0, pitch: 0 }
+    const e = gazeEv[id][k], cur = e.target == null ? { yaw: 0, pitch: 0 } : gazeOne(id, t, e.target), u = easeIO((t - e.t) / e.dur)
+    if (u >= 1 || k === 0) return k === 0 && u < 1 ? { yaw: cur.yaw * u, pitch: cur.pitch * u } : cur
+    const p = gazeAt(id, t, k - 1); return { yaw: p.yaw + (cur.yaw - p.yaw) * u, pitch: p.pitch + (cur.pitch - p.pitch) * u }
+  }
+  // dialogue state per actor: how much they are speaking (ramps in 0.18 s, out 0.3 s after the line), which of their lines it is, and the
+  // smoothed voice envelope (the "beat" the head and arms ride); and how much they are listening to somebody else
+  const own = {}; lines.forEach((l, i) => { if (chars[l.char] && !isOff(i)) (own[l.char] ||= []).push(i) })
+  const speakState = (id, t) => {
+    let best = -1; for (const i of own[id] || []) if (t >= lines[i].start - 0.05) best = i
+    if (best < 0) return { w: 0, n: 0 }
+    const l = lines[best]; return { w: smooth((t - (l.start - 0.05)) / 0.18) * (1 - smooth((t - (l.end + 0.1)) / 0.3)), n: own[id].indexOf(best) }
+  }
+  const listenState = (id, t) => {
+    let w = 0, n = 0; lines.forEach((l, i) => { if (l.char === id) return; const x = smooth((t - (l.start + 0.3)) / 0.5) * (1 - smooth((t - l.end) / 0.4)); if (x > w) { w = x; n = i } })
+    return { w, n }
+  }
+  const beatOf = (id, t) => { let s = 0; for (let k = 0; k < 4; k++) { const r = talkEnergy(lines, voice?.env ? voice : null, t - k * 0.07); if (r.char === id) s += r.e }; return s / 4 }
   const speaking = (id, t) => lines.some((l, i) => l.char === id && !isOff(i) && t >= l.start - 0.05 && t <= l.end + 0.1)
   for (const w of walks) {   // the walk clip plays for the whole walk (it wins over talk/idle cues inside it), then talk or idle again
     cues[w.char] = cues[w.char].filter((c) => !(c.t > w.t - 1e-6 && c.t < w.t + w.dur))
@@ -286,8 +326,9 @@ export async function createCutscene({ renderer, W, H, scenePath, lw = 405, lh =
       const { char: speaker, e } = talkEnergy(lines, voice?.env ? voice : null, t)
       for (const id of ids) {
         const c = chars[id], p = posAt(id, t); c.root.position.set(p[0], p[1], p[2])
-        c.root.rotation.y = yawAt(id, t) + Math.sin(t * 0.9 + id.length) * 0.025   // breathing sway; clips handle the rest
-        animators[id].update(t, { talk: id === speaker ? e : 0 })
+        c.root.rotation.y = yawAt(id, t)   // breathing / weight shift live on the real bones (ps2Animator life layer), not on the whole body
+        const sp = speakState(id, t), ls = listenState(id, t), gz = gazeAt(id, t)
+        animators[id].update(t, { talk: id === speaker ? e : 0, speak: sp.w, spoken: sp.n, beat: beatOf(id, t), listen: ls.w, listened: ls.n, gazeYaw: gz.yaw, gazePitch: gz.pitch })
       }
       for (const x of tints) { const c = chars[x.char]; if (c) c.lerpTint(x.match || null, x.from, x.to, smooth((t - x.start) / Math.max(0.01, x.end - x.start))) }
       scene.updateMatrixWorld(true); passes(t); shadows.update()                       // hand-overs follow the hands; blob shadows follow actors and props

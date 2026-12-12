@@ -11,15 +11,21 @@
 //   2. PROCEDURAL: gestures written in CHARACTER space (x = left, y = up, z = forward), converted to each bone's own axes, so the
 //      same code works on KayKit, Mixamo or anything else with a head and two arms. A logical animation whose dedicated clip
 //      is missing plays the idle clip + its procedural gesture.
-// Crossfades are 0.15 s, evaluated as weights from the cue time (the stateless equivalent of crossFadeTo).
+// Crossfades are 0.3 s, evaluated as weights from the cue time (the stateless equivalent of crossFadeTo), chained so cues closer than
+// 0.3 s still blend without a pop. A third layer (life) adds breathing, weight shift, listening nods, speech emphasis and head gaze.
 import { findBones, roleOf } from './ps2Rig.js'
 
-export const FADE = 0.15
+export const FADE = 0.3
+const YAW_MAX = 35 * Math.PI / 180, PITCH_MAX = 15 * Math.PI / 180
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
+const TAU = Math.PI * 2, S = Math.sin
+const hash01 = (str) => { let h = 2166136261; for (const c of String(str)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) } return ((h >>> 0) % 100003) / 100003 }   // FNV-1a: same id, same number, always
 const NONLOOP = /death|fall|lie_down|standup|sit_.*down/i
 
 export class CharacterAnimator {
   constructor(THREE, ch) {
     this.THREE = THREE; this.ch = ch; this.cues = []
+    this.seed = hash01(ch.id)   // per-character phase: two actors never breathe or sway in sync
     this.mixer = new THREE.AnimationMixer(ch.root)
     this.actions = {}; this.procs = ch.proc || {}
     // several logical names often share one clip (talk/angry/point all stand on the idle clip): they must share ONE action,
@@ -85,28 +91,59 @@ export class CharacterAnimator {
     this.rot(`arm${side}`, -fwd, 0, s * out); this.rot(`fore${side}`, -fore, 0, s * foreOut)
   }
 
+  // subtle additive layer on the real bones, a pure function of (t, seed): breathing, lateral weight shift, arm sway, listening nods + head tilt,
+  // speech emphasis (head pitch + arms riding the voice envelope, alternating per line) and head/neck gaze (+-35 deg yaw, +-15 deg pitch)
+  life(t, c) {
+    const ph = this.seed * TAU, ph2 = ph * 1.7 + 1.1, ph3 = ph * 2.3 + 0.4, k = c.calm
+    const breath = S(t * TAU / 4.2 + ph), shift = S(t * TAU / 9.5 + ph2), sway = S(t * TAU / 5.3 + ph3)
+    this.rot('spine', 0.014 * breath * k, 0.012 * S(t * TAU / 13 + ph) * k, 0.028 * shift * k)
+    this.rot('chest', 0.012 * breath * k, 0, -0.016 * shift * k)
+    this.rot('shoulderL', 0, 0, (0.018 * breath + 0.008 * sway) * k); this.rot('shoulderR', 0, 0, -(0.018 * breath - 0.008 * sway) * k)
+    // arms never freeze in a rigid A-pose: a tiny, out-of-phase swing of upper arms and forearms (less while gesturing)
+    const loose = k * (1 - 0.6 * c.speak)
+    this.arm('L', 0.03 * sway * loose, k * (0.03 + 0.025 * S(t * TAU / 6.1 + ph)), k * (0.05 + 0.04 * S(t * TAU / 4.7 + ph2)))
+    this.arm('R', 0.03 * S(t * TAU / 5.9 + ph2) * loose, k * (0.03 + 0.025 * S(t * TAU / 6.7 + ph3)), k * (0.05 + 0.04 * S(t * TAU / 5.1 + ph)))
+    // listening: slow head tilt towards the speaker plus an occasional nod (one every ~3-4 s, never at the same time for two actors)
+    let hx = 0, hy = 0, hz = 0
+    if (c.listen > 1e-3) {
+      const per = 3.4 + (this.seed + c.listened * 0.37) % 1 * 1.2, u = ((t / per + this.seed + c.listened * 0.23) % 1 + 1) % 1, nod = u < 0.2 ? S(u / 0.2 * Math.PI) : 0
+      hx += c.listen * (0.1 * nod + 0.01); hz += c.listen * (c.listened % 2 ? 0.05 : -0.05) * (0.7 + 0.3 * S(t * 0.4 + ph))
+    }
+    // speech: head pitch and arm beats follow the voice envelope; each line changes intensity, lead arm and style, then everything relaxes
+    if (c.speak > 1e-3) {
+      const n = c.spoken, I = 0.6 + 0.4 * (((n * 0.618 + this.seed) % 1 + 1) % 1), style = n % 3, w = c.speak * I, b = clamp(c.beat, 0, 1)
+      const lead = n % 2 ? 'R' : 'L', off = lead === 'L' ? 'R' : 'L', sl = style === 2 ? 0.4 : 1, so = style === 1 ? 0.15 : 0.45
+      hx += w * (0.07 * b + 0.015 * S(t * 5.1 + ph)); hy += w * 0.03 * S(t * 2.3 + ph2) * (style === 2 ? 2 : 1)
+      this.arm(lead, w * sl * (0.12 + 0.3 * b), w * sl * 0.05 * b, w * sl * 0.28 * b); this.arm(off, w * so * (0.1 + 0.2 * b), 0, w * so * 0.2 * b)
+      this.rot('handL', w * 0.08 * b * (lead === 'L' ? 1 : 0.3), 0, 0); this.rot('handR', w * 0.08 * b * (lead === 'R' ? 1 : 0.3), 0, 0)
+      this.rot('chest', w * 0.015 * b, 0, 0)
+    }
+    // gaze: neck takes 40 %, head 60 % of the turn, both limited so the neck never breaks
+    const gy = clamp(c.gazeYaw, -YAW_MAX, YAW_MAX), gp = clamp(c.gazePitch, -PITCH_MAX, PITCH_MAX)
+    this.rot('neck', 0.4 * (gp + hx), 0.4 * gy, 0.4 * hz); this.rot('head', 0.6 * (gp + hx), 0.6 * gy + hy, 0.6 * hz)
+  }
+
   // pose at time t
-  update(t, { talk = 0 } = {}) {
+  update(t, { talk = 0, speak = 0, spoken = 0, beat = 0, listen = 0, listened = 0, gazeYaw = 0, gazePitch = 0 } = {}) {
     // Take back last frame's procedural offsets exactly. (The mixer only writes a bone when its own value changed, so bones must hold
     // what it last wrote; resetting them from outside, or skeleton.pose(), makes a frame depend on the ones before it.)
     for (const [b, q] of this.undo) b.quaternion.copy(q); this.undo.clear()
     // which cue is live, and which one it replaces
     let i = -1; for (let k = 0; k < this.cues.length; k++) if (this.cues[k].t <= t) i = k
-    const cur = i >= 0 ? this.cues[i] : { t: 0, anim: 'idle' }
-    const prev = i > 0 ? this.cues[i - 1] : null
-    const since = t - cur.t, w = Math.min(1, since / FADE)
+    const list = i >= 0 ? this.cues.slice(0, i + 1) : [{ t: 0, anim: 'idle' }]
     const aw = new Map(), al = new Map(), pw = {}
     const feed = (anim, wt, local) => {
       const key = this.actions[anim] || this.actions.idle || null
       if (key) { aw.set(key, (aw.get(key) || 0) + wt); if (!al.has(key) || wt > 0.5) al.set(key, local) }
       const p = this.procs[anim]; if (p) pw[p] = (pw[p] || 0) + wt
     }
-    feed(cur.anim, prev ? w : 1, since)
-    if (prev && w < 1) feed(prev.anim, 1 - w, t - prev.t)
+    // chained crossfade: the newest cue takes its share of what is left, the older ones keep the rest
+    let rem = 1
+    for (let k = list.length - 1; k >= 0 && rem > 1e-4; k--) { const w = k === 0 ? 1 : clamp((t - list[k].t) / FADE, 0, 1); feed(list[k].anim, rem * w, t - list[k].t); rem -= rem * w }
     for (const a of this.entries) {
       a.act.setEffectiveWeight(Math.min(1, aw.get(a) || 0))
       // loops follow the clock (several logical names share one idle clip: switching must not restart it); one-shots follow their cue
-      const local = a.loop ? t : (al.get(a) ?? 0)
+      const local = a.loop ? t + (a === this.actions.idle ? this.seed * a.dur : 0) : (al.get(a) ?? 0)   // idle starts at a per-actor phase
       a.act.time = a.loop ? ((local % a.dur) + a.dur) % a.dur : Math.min(Math.max(local, 0), a.dur - 1e-3)
     }
     // clips animate the same bones as the procedural layer, so the mixer runs first and the offsets ride on top.
@@ -116,13 +153,15 @@ export class CharacterAnimator {
     if (this.hasMorph) for (const m of this.morphs) for (const ix of m.idx) m.mesh.morphTargetInfluences[ix] = e * 0.9
     for (const [s, ang, sg] of this.armsDown) this.rot(s, 0, 0, -sg * ang)
     for (const [name, k] of Object.entries(pw)) if (k > 1e-3 && PROCS[name]) PROCS[name].call(this, t, Math.min(1, k), e)
+    // life layer: calm = how much the body is free to idle (walking and falling own the pose)
+    const calm = clamp(1 - (aw.get(this.actions.walk) || 0) * 0.85 - (aw.get(this.actions.fall) || 0), 0, 1)
+    this.life(t, { calm, e, beat, speak: clamp(speak, 0, 1), spoken, listen: clamp(listen, 0, 1) * (1 - clamp(speak, 0, 1)), listened, gazeYaw, gazePitch })
     this._talked = e > 0.02
     this.ch.root.updateMatrixWorld(true)
   }
 }
 
 // ---- procedural gestures (k = blend weight 0..1, e = mouth energy 0..1) ----------------------------------------------
-const S = Math.sin
 const PROCS = {
   talk(t, k, e) {
     const s1 = S(t * 7.3), s2 = S(t * 4.1 + 1.3), s3 = S(t * 5.7 + 0.4), a = k * e
